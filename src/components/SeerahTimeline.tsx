@@ -4,8 +4,10 @@ import {
   ArrowLeft,
   Bookmark,
   Check,
+  CheckCircle2,
   ChevronLeft,
   ChevronRight,
+  Compass,
   ExternalLink,
   Flag,
   Layers,
@@ -23,6 +25,7 @@ import type {
   SeerahEvent,
   SeerahIndexPayload,
   SeerahLinkedVerse,
+  SeerahProgressState,
   SeerahRelationType,
   SeerahSourceEpisode,
   SeerahSummaryMode,
@@ -32,6 +35,8 @@ import { getRelationMeta } from '../utils/study';
 import { buildFlagIssueUrl } from '../services/dataSource';
 import { OrnamentDivider } from './OrnamentDivider';
 import { FloatingRightRail } from './FloatingRightRail';
+import { SeerahJourneyMap } from './SeerahJourneyMap';
+import type { SeerahMapSnapshot } from '../utils/seerahGeo';
 
 interface ReturnToAyahContext {
   surahNumber: number;
@@ -49,7 +54,10 @@ interface SeerahTimelineProps {
   focusedEventId: string | null;
   returnToAyah: ReturnToAyahContext | null;
   bookmarkedEventIds: Set<string>;
+  bookmarkFolderColorsByEventId?: Map<string, string[]>;
   notesByEventId: Record<string, PersonalNote>;
+  seerahProgress: SeerahProgressState;
+  loading?: boolean;
   error?: string | null;
   onRetry?: () => void;
   onClearFocusedEvent: () => void;
@@ -58,6 +66,8 @@ interface SeerahTimelineProps {
   onChangeSeerahLang: (lang: SeerahSummaryMode) => void;
   onToggleBookmark: (event: SeerahEvent) => void;
   onSaveNote: (event: SeerahEvent, content: string) => void;
+  onToggleEpisodeComplete: (episodeNumber: number) => void;
+  onToggleEventComplete: (eventId: string) => void;
   onJumpToVerse: (surahNumber: number, ayahNumber: number, fromEvent: SeerahEvent) => void;
 }
 
@@ -163,9 +173,12 @@ interface SegmentCardProps {
   settings: AppSettings;
   dataVersion: string;
   isBookmarked: boolean;
+  folderColors?: string[];
+  isCompleted: boolean;
   note?: PersonalNote;
   registerRef: (eventId: string, el: HTMLElement | null) => void;
   onToggleBookmark: (event: SeerahEvent) => void;
+  onToggleComplete: (eventId: string) => void;
   onSaveNote: (event: SeerahEvent, content: string) => void;
   onJumpToVerse: (surahNumber: number, ayahNumber: number, fromEvent: SeerahEvent) => void;
   onFilterByPerson: (person: string) => void;
@@ -181,9 +194,12 @@ const SegmentCard: React.FC<SegmentCardProps> = ({
   settings,
   dataVersion,
   isBookmarked,
+  folderColors,
+  isCompleted,
   note,
   registerRef,
   onToggleBookmark,
+  onToggleComplete,
   onSaveNote,
   onJumpToVerse,
   onFilterByPerson,
@@ -527,13 +543,41 @@ const SegmentCard: React.FC<SegmentCardProps> = ({
 
         {/* Segment Actions Row */}
         <div
-          className="mt-6 pt-4 border-t flex items-center justify-between gap-2"
+          className="mt-6 pt-4 border-t flex flex-wrap items-center justify-between gap-2"
           style={{ borderColor: 'var(--border-hairline)' }}
         >
-          <span className="text-[11px]" style={{ color: 'var(--text-muted)' }}>
-            Segment {segmentNumber} of {totalSegments}
-          </span>
+          <div className="flex items-center gap-2">
+            <span className="text-[11px] tabular-nums" style={{ color: 'var(--text-muted)' }}>
+              Segment {segmentNumber} of {totalSegments}
+            </span>
+            <button
+              type="button"
+              onClick={() => onToggleComplete(event.event_id)}
+              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border text-[11px] font-medium cursor-pointer transition-colors"
+              style={{
+                backgroundColor: isCompleted ? 'var(--accent-soft)' : 'var(--bg-surface)',
+                borderColor: isCompleted ? 'var(--accent)' : 'var(--border-hairline)',
+                color: isCompleted ? 'var(--accent)' : 'var(--text-secondary)',
+              }}
+              aria-pressed={isCompleted}
+              title={isCompleted ? 'Completed — click to undo' : 'Mark segment completed'}
+            >
+              <Check className="w-3 h-3" />
+              <span>{isCompleted ? 'Completed' : 'Mark Done'}</span>
+            </button>
+          </div>
           <div className="flex items-center gap-1">
+            {folderColors && folderColors.length > 0 && (
+              <span className="inline-flex items-center gap-1 mr-1" aria-hidden="true">
+                {folderColors.slice(0, 3).map((hex, i) => (
+                  <span
+                    key={`${hex}-${i}`}
+                    className="w-2 h-2 rounded-full"
+                    style={{ backgroundColor: hex }}
+                  />
+                ))}
+              </span>
+            )}
             <button
               type="button"
               onClick={() => onToggleBookmark(event)}
@@ -542,8 +586,8 @@ const SegmentCard: React.FC<SegmentCardProps> = ({
                 color: isBookmarked ? 'var(--accent)' : 'var(--text-muted)',
                 backgroundColor: isBookmarked ? 'var(--accent-soft)' : 'transparent',
               }}
-              aria-label={isBookmarked ? 'Remove bookmark' : 'Bookmark segment'}
-              title={isBookmarked ? 'Saved' : 'Bookmark this moment'}
+              aria-label={isBookmarked ? 'Manage bookmark folders' : 'Bookmark segment'}
+              title={isBookmarked ? 'Manage folders' : 'Bookmark this moment'}
             >
               <Bookmark className="w-4 h-4" fill={isBookmarked ? 'currentColor' : 'none'} />
             </button>
@@ -644,7 +688,10 @@ export const SeerahTimeline: React.FC<SeerahTimelineProps> = ({
   focusedEventId,
   returnToAyah,
   bookmarkedEventIds,
+  bookmarkFolderColorsByEventId,
   notesByEventId,
+  seerahProgress,
+  loading = false,
   error,
   onRetry,
   onClearFocusedEvent,
@@ -653,8 +700,15 @@ export const SeerahTimeline: React.FC<SeerahTimelineProps> = ({
   onChangeSeerahLang,
   onToggleBookmark,
   onSaveNote,
+  onToggleEpisodeComplete,
+  onToggleEventComplete,
   onJumpToVerse,
 }) => {
+  const [seerahView, setSeerahView] = useState<'map' | 'reader' | 'index'>(() =>
+    focusedEventId ? 'reader' : 'map'
+  );
+  const [savedMapSnapshot, setSavedMapSnapshot] = useState<SeerahMapSnapshot | null>(null);
+  const [returnToMapSnapshot, setReturnToMapSnapshot] = useState<SeerahMapSnapshot | null>(null);
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [drawerView, setDrawerView] = useState<'episodes' | 'eras'>('episodes');
   const [drawerFilter, setDrawerFilter] = useState<'all' | 'revealed'>('all');
@@ -821,9 +875,10 @@ export const SeerahTimeline: React.FC<SeerahTimelineProps> = ({
     [currentEpisode, onSelectEvent]
   );
 
-  // Handle Quran -> Seerah deep link: switch episode, scroll smoothly to exact segment & highlight
+  // Handle Quran -> Seerah deep link: switch to Reader view, switch episode, scroll smoothly to exact segment & highlight
   useEffect(() => {
     if (!focusedEventId || episodes.length === 0) return;
+    setSeerahView('reader');
     const epIdx = eventToEpisodeIdx.get(focusedEventId);
     if (epIdx === undefined) {
       onClearFocusedEvent();
@@ -848,7 +903,7 @@ export const SeerahTimeline: React.FC<SeerahTimelineProps> = ({
 
   // Scroll to pending segment once rendered, and apply brief highlight pulse
   useEffect(() => {
-    if (!pendingScrollEventId || !currentEpisode) return;
+    if (seerahView !== 'reader' || !pendingScrollEventId || !currentEpisode) return;
     const existsInCurrent = currentEpisode.events.some((e) => e.event_id === pendingScrollEventId);
     if (!existsInCurrent) return;
 
@@ -866,10 +921,10 @@ export const SeerahTimeline: React.FC<SeerahTimelineProps> = ({
         setHighlightedEventId(null);
       }, 2600);
       setPendingScrollEventId(null);
-    }, 90);
+    }, 100);
 
     return () => window.clearTimeout(timer);
-  }, [pendingScrollEventId, currentEpisode]);
+  }, [seerahView, pendingScrollEventId, currentEpisode]);
 
   useEffect(() => {
     return () => {
@@ -887,7 +942,7 @@ export const SeerahTimeline: React.FC<SeerahTimelineProps> = ({
 
   // Scroll-reveal + active segment tracking via IntersectionObserver
   useEffect(() => {
-    if (!currentEpisode || currentEpisode.events.length === 0) return;
+    if (seerahView !== 'reader' || !currentEpisode || currentEpisode.events.length === 0) return;
 
     const revealObserver = new IntersectionObserver(
       (entries) => {
@@ -951,7 +1006,7 @@ export const SeerahTimeline: React.FC<SeerahTimelineProps> = ({
       revealObserver.disconnect();
       activeObserver.disconnect();
     };
-  }, [currentEpisode]);
+  }, [seerahView, currentEpisode]);
 
   const goToEpisode = useCallback(
     (idx: number, dir: 'left' | 'right' | 'none' = 'none') => {
@@ -1092,6 +1147,54 @@ export const SeerahTimeline: React.FC<SeerahTimelineProps> = ({
   const progressPct =
     totalSegments > 0 ? Math.min(100, Math.round(((activeSegmentIdx + 1) / totalSegments) * 100)) : 0;
 
+  const completedEpisodesSet = useMemo(
+    () => new Set(seerahProgress?.completed_episodes || []),
+    [seerahProgress]
+  );
+  const completedEventsSet = useMemo(
+    () => new Set(seerahProgress?.completed_events || []),
+    [seerahProgress]
+  );
+
+  const openEpisodeFromMap = useCallback(
+    (eventId: string, snapshot: SeerahMapSnapshot) => {
+      setSavedMapSnapshot(snapshot);
+      setReturnToMapSnapshot(snapshot);
+      const epIdx = eventToEpisodeIdx.get(eventId);
+      setSeerahView('reader');
+      if (epIdx !== undefined) {
+        const targetEp = episodes[epIdx];
+        setActiveEpisodeIdx(epIdx);
+        setPendingScrollEventId(eventId);
+        setRevealedIds((prev) => {
+          const next = new Set(prev);
+          for (const ev of targetEp.events) {
+            next.add(ev.event_id);
+            if (ev.event_id === eventId) break;
+          }
+          return next;
+        });
+        const targetEv = targetEp.events.find((e) => e.event_id === eventId);
+        if (targetEv) onSelectEvent(targetEv);
+      }
+    },
+    [eventToEpisodeIdx, episodes, onSelectEvent]
+  );
+
+  const handleReturnToMap = useCallback(() => {
+    if (returnToMapSnapshot) {
+      setSavedMapSnapshot(returnToMapSnapshot);
+    }
+    setReturnToMapSnapshot(null);
+    setSeerahView('map');
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  }, [returnToMapSnapshot]);
+
+  const isCurrentEpisodeCompleted =
+    currentEpisode?.episodeNumber !== null &&
+    currentEpisode?.episodeNumber !== undefined &&
+    completedEpisodesSet.has(String(currentEpisode.episodeNumber));
+
   return (
     <div className="max-w-6xl mx-auto px-4 sm:px-6 md:px-14 pt-5 pb-28 md:pb-20">
       {/* Return to Ayah Deep-Link Pill */}
@@ -1116,57 +1219,105 @@ export const SeerahTimeline: React.FC<SeerahTimelineProps> = ({
         </div>
       )}
 
-      {/* Top Action Bar */}
-      <div className="flex flex-wrap items-center justify-between gap-3 mb-4">
-        <button
-          type="button"
-          onClick={() => setDrawerOpen(true)}
-          className="inline-flex items-center gap-2 px-3.5 py-1.5 rounded-full border text-xs font-medium transition-opacity hover:opacity-85 cursor-pointer"
-          style={{
-            backgroundColor: 'var(--bg-elevated)',
-            borderColor: 'var(--border-strong)',
-            color: 'var(--accent)',
-          }}
-        >
-          <ListTree className="w-3.5 h-3.5" />
-          <span>Episodes</span>
-          <span aria-hidden="true" className="opacity-50">·</span>
-          <span className="tabular-nums">
-            {totalEpisodes} {isStarter ? 'Starter' : 'Ep'}
-          </span>
-        </button>
-
-        {/* EN / বাংলা / Both Summary Toggle */}
+      {/* Top Navigation Switcher: [ Journey Map | Episode Reader | Timeline Index ] + Language Toggle */}
+      <div className="flex flex-wrap items-center justify-between gap-3 mb-5">
         <div
-          className="flex items-center gap-0.5 p-0.5 rounded-lg"
-          style={{ backgroundColor: 'var(--bg-surface)' }}
-          role="group"
-          aria-label="Seerah summary language"
+          className="inline-flex items-center gap-0.5 p-1 rounded-xl border max-w-full overflow-x-auto"
+          style={{
+            backgroundColor: 'var(--bg-surface)',
+            borderColor: 'var(--border-hairline)',
+          }}
+          role="tablist"
+          aria-label="Seerah view mode"
         >
           {(
             [
-              ['en', 'EN'],
-              ['bn', 'বাংলা'],
-              ['both', 'Both'],
+              { id: 'map', label: 'Journey Map', Icon: Compass },
+              { id: 'reader', label: 'Episode Reader', Icon: Layers },
+              { id: 'index', label: 'Timeline Index', Icon: ListTree },
             ] as const
-          ).map(([mode, label]) => {
-            const active = summaryMode === mode;
+          ).map(({ id, label, Icon }) => {
+            const active = seerahView === id;
             return (
               <button
-                key={mode}
+                key={id}
                 type="button"
-                onClick={() => onChangeSeerahLang(mode)}
-                className="px-2.5 py-1 rounded-md text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                role="tab"
+                aria-selected={active}
+                onClick={() => {
+                  if (id === 'map') {
+                    setReturnToMapSnapshot(null);
+                  }
+                  setSeerahView(id);
+                }}
+                className="inline-flex items-center gap-1.5 px-3 sm:px-3.5 py-1.5 rounded-lg text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer"
                 style={{
                   backgroundColor: active ? 'var(--bg-elevated)' : 'transparent',
-                  color: active ? 'var(--text-primary)' : 'var(--text-muted)',
+                  color: active ? 'var(--accent)' : 'var(--text-muted)',
                   boxShadow: active ? '0 1px 2px rgba(0,0,0,0.06)' : 'none',
                 }}
               >
-                {label}
+                <Icon className="w-3.5 h-3.5" />
+                <span>{label}</span>
               </button>
             );
           })}
+        </div>
+
+        <div className="flex items-center gap-2 ml-auto">
+          {seerahView === 'reader' && (
+            <button
+              type="button"
+              onClick={() => setDrawerOpen(true)}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border text-xs font-medium transition-opacity hover:opacity-85 cursor-pointer"
+              style={{
+                backgroundColor: 'var(--bg-elevated)',
+                borderColor: 'var(--border-strong)',
+                color: 'var(--accent)',
+              }}
+            >
+              <ListTree className="w-3.5 h-3.5" />
+              <span className="tabular-nums">
+                {totalEpisodes} {isStarter ? 'Starter' : 'Ep'}
+              </span>
+            </button>
+          )}
+
+          {/* EN / বাংলা / Both Summary Toggle */}
+          <div
+            className="flex items-center gap-0.5 p-0.5 rounded-lg border"
+            style={{
+              backgroundColor: 'var(--bg-surface)',
+              borderColor: 'var(--border-hairline)',
+            }}
+            role="group"
+            aria-label="Seerah summary language"
+          >
+            {(
+              [
+                ['en', 'EN'],
+                ['bn', 'বাংলা'],
+                ['both', 'Both'],
+              ] as const
+            ).map(([mode, label]) => {
+              const active = summaryMode === mode;
+              return (
+                <button
+                  key={mode}
+                  type="button"
+                  onClick={() => onChangeSeerahLang(mode)}
+                  className="px-2.5 py-1 rounded-md text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                  style={{
+                    backgroundColor: active ? 'var(--bg-elevated)' : 'transparent',
+                    color: active ? 'var(--text-primary)' : 'var(--text-muted)',
+                    boxShadow: active ? '0 1px 2px rgba(0,0,0,0.06)' : 'none',
+                  }}
+                >
+                  {label}
+                </button>
+              );
+            })}
+          </div>
         </div>
       </div>
 
@@ -1209,7 +1360,274 @@ export const SeerahTimeline: React.FC<SeerahTimelineProps> = ({
         </div>
       )}
 
-      {!currentEpisode ? (
+      {/* VIEW 1: INTERACTIVE ARABIA JOURNEY MAP (DEFAULT) */}
+      {seerahView === 'map' && (
+        <SeerahJourneyMap
+          events={safeEvents}
+          seerahIndex={index}
+          seerahProgress={seerahProgress}
+          theme={settings.theme}
+          loading={loading}
+          initialSnapshot={savedMapSnapshot}
+          onSnapshotChange={setSavedMapSnapshot}
+          onOpenEpisodeReader={openEpisodeFromMap}
+          onToggleEpisodeComplete={onToggleEpisodeComplete}
+          onToggleEventComplete={onToggleEventComplete}
+          onJumpToVerse={(surah, ayah) => {
+            const firstEv = safeEvents[0];
+            if (firstEv) {
+              onJumpToVerse(surah, ayah, firstEv);
+            }
+          }}
+        />
+      )}
+
+      {/* VIEW 3: INLINE TIMELINE INDEX */}
+      {seerahView === 'index' && (
+        <div className="max-w-3xl mx-auto space-y-5 animate-fade-in">
+          <div
+            className="rounded-2xl border p-4 sm:p-5 space-y-3"
+            style={{
+              backgroundColor: 'var(--bg-elevated)',
+              borderColor: 'var(--border-hairline)',
+            }}
+          >
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <h1 className="font-editorial text-xl font-medium" style={{ color: 'var(--text-primary)' }}>
+                  Chronological Timeline Index
+                </h1>
+                <p className="text-xs mt-0.5 tabular-nums" style={{ color: 'var(--text-muted)' }}>
+                  {totalEpisodes} Episodes · {totalEvents} Events ·{' '}
+                  {seerahProgress.completed_episodes.length} Episodes Completed
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() =>
+                  setDrawerFilter((prev) => (prev === 'all' ? 'revealed' : 'all'))
+                }
+                className="px-3 py-1.5 rounded-lg border text-xs font-medium cursor-pointer"
+                style={{
+                  backgroundColor:
+                    drawerFilter === 'revealed' ? 'var(--link-revealed-bg)' : 'var(--bg-canvas)',
+                  borderColor:
+                    drawerFilter === 'revealed' ? 'var(--link-revealed)' : 'var(--border-hairline)',
+                  color:
+                    drawerFilter === 'revealed' ? 'var(--link-revealed)' : 'var(--text-secondary)',
+                }}
+              >
+                Direct Revelations Only
+              </button>
+            </div>
+
+            <div className="flex flex-col sm:flex-row gap-2.5">
+              <div className="relative flex-1">
+                <Search
+                  className="w-4 h-4 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none"
+                  style={{ color: 'var(--text-muted)' }}
+                />
+                <input
+                  type="text"
+                  value={query}
+                  onChange={(e) => setQuery(e.target.value)}
+                  placeholder="Search episode #, title, location, person, or verse (96:1)"
+                  className="w-full rounded-lg border pl-9 pr-8 py-2 text-sm outline-none"
+                  style={{
+                    borderColor: 'var(--border-hairline)',
+                    backgroundColor: 'var(--bg-canvas)',
+                    color: 'var(--text-primary)',
+                  }}
+                />
+                {query && (
+                  <button
+                    type="button"
+                    onClick={() => setQuery('')}
+                    className="absolute right-2.5 top-1/2 -translate-y-1/2 p-0.5 rounded cursor-pointer"
+                    style={{ color: 'var(--text-muted)' }}
+                    aria-label="Clear search"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                  </button>
+                )}
+              </div>
+
+              <div
+                className="inline-flex items-center gap-1 p-1 rounded-lg shrink-0"
+                style={{ backgroundColor: 'var(--bg-surface)' }}
+              >
+                <button
+                  type="button"
+                  onClick={() => setDrawerView('episodes')}
+                  className="py-1 px-3 rounded-md text-xs font-medium cursor-pointer"
+                  style={{
+                    backgroundColor: drawerView === 'episodes' ? 'var(--bg-elevated)' : 'transparent',
+                    color: drawerView === 'episodes' ? 'var(--text-primary)' : 'var(--text-muted)',
+                  }}
+                >
+                  By Episode
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setDrawerView('eras')}
+                  className="py-1 px-3 rounded-md text-xs font-medium cursor-pointer"
+                  style={{
+                    backgroundColor: drawerView === 'eras' ? 'var(--bg-elevated)' : 'transparent',
+                    color: drawerView === 'eras' ? 'var(--text-primary)' : 'var(--text-muted)',
+                  }}
+                >
+                  By Era
+                </button>
+              </div>
+            </div>
+          </div>
+
+          {filteredEpisodes.length === 0 ? (
+            <div className="py-16 text-center">
+              <p className="font-editorial text-base" style={{ color: 'var(--text-secondary)' }}>
+                No episodes match this filter.
+              </p>
+            </div>
+          ) : drawerView === 'episodes' ? (
+            <div
+              className="rounded-2xl border divide-y overflow-hidden"
+              style={{
+                backgroundColor: 'var(--bg-elevated)',
+                borderColor: 'var(--border-hairline)',
+              }}
+            >
+              {filteredEpisodes.map(({ ep, epIdx, matchingEvents }) => {
+                const isEpDone =
+                  ep.episodeNumber !== null &&
+                  completedEpisodesSet.has(String(ep.episodeNumber));
+                return (
+                  <div
+                    key={ep.key}
+                    className="p-4 flex items-start justify-between gap-3"
+                    style={{ borderColor: 'var(--border-hairline)' }}
+                  >
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setActiveEpisodeIdx(epIdx);
+                        setSeerahView('reader');
+                        if (query.trim() && matchingEvents.length === 1) {
+                          setPendingScrollEventId(matchingEvents[0].event_id);
+                        } else {
+                          window.scrollTo({ top: 0, behavior: 'smooth' });
+                        }
+                        if (matchingEvents[0]) onSelectEvent(matchingEvents[0]);
+                      }}
+                      className="flex-1 text-left cursor-pointer min-w-0"
+                    >
+                      <div className="flex flex-wrap items-center gap-2 text-[11px] tabular-nums">
+                        <span className="font-semibold" style={{ color: 'var(--accent)' }}>
+                          {ep.episodeNumber !== null ? `Episode ${ep.episodeNumber}` : 'Extra'}
+                        </span>
+                        <span style={{ color: 'var(--text-muted)' }}>· {ep.eraLabel}</span>
+                        {ep.revealedCount > 0 && (
+                          <span style={{ color: 'var(--link-revealed)' }}>
+                            · {ep.revealedCount} revealed
+                          </span>
+                        )}
+                      </div>
+                      <p
+                        className="font-editorial text-base font-medium mt-1 leading-snug"
+                        style={{ color: 'var(--text-primary)' }}
+                      >
+                        {ep.title}
+                      </p>
+                    </button>
+                    {ep.episodeNumber !== null && (
+                      <button
+                        type="button"
+                        onClick={() => onToggleEpisodeComplete(ep.episodeNumber!)}
+                        className="shrink-0 min-h-[34px] px-2.5 rounded-lg border text-[11px] font-medium inline-flex items-center gap-1 cursor-pointer"
+                        style={{
+                          backgroundColor: isEpDone ? 'var(--accent-soft)' : 'var(--bg-canvas)',
+                          borderColor: isEpDone ? 'var(--accent)' : 'var(--border-hairline)',
+                          color: isEpDone ? 'var(--accent)' : 'var(--text-muted)',
+                        }}
+                      >
+                        <Check className="w-3.5 h-3.5" />
+                        <span>{isEpDone ? 'Completed' : 'Done'}</span>
+                      </button>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          ) : (
+            <div className="space-y-4">
+              {filteredEras.map((era) => (
+                <section
+                  key={era.label}
+                  className="rounded-2xl border p-4 sm:p-5 space-y-2.5"
+                  style={{
+                    backgroundColor: 'var(--bg-elevated)',
+                    borderColor: 'var(--border-hairline)',
+                  }}
+                >
+                  <div className="flex items-center justify-between gap-2 pb-2 border-b" style={{ borderColor: 'var(--border-hairline)' }}>
+                    <h2 className="font-editorial text-base font-medium" style={{ color: 'var(--text-primary)' }}>
+                      {era.label}
+                    </h2>
+                    <span className="text-[11px] tabular-nums" style={{ color: 'var(--text-muted)' }}>
+                      {era.episodes.length} ep · {era.eventCount} seg
+                    </span>
+                  </div>
+                  <div className="divide-y" style={{ borderColor: 'var(--border-hairline)' }}>
+                    {era.episodes.map(({ ep, epIdx, matchingEvents }) => {
+                      const isEpDone =
+                        ep.episodeNumber !== null &&
+                        completedEpisodesSet.has(String(ep.episodeNumber));
+                      return (
+                        <div key={ep.key} className="py-2.5 flex items-center justify-between gap-3">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setActiveEpisodeIdx(epIdx);
+                              setSeerahView('reader');
+                              if (matchingEvents[0]) onSelectEvent(matchingEvents[0]);
+                              window.scrollTo({ top: 0, behavior: 'smooth' });
+                            }}
+                            className="flex-1 text-left cursor-pointer min-w-0"
+                          >
+                            <p className="text-[11px] font-semibold tabular-nums" style={{ color: 'var(--accent)' }}>
+                              {ep.episodeNumber !== null ? `Ep ${ep.episodeNumber}` : 'Extra'} · {ep.events.length} seg
+                            </p>
+                            <p className="font-editorial text-sm font-medium mt-0.5 truncate" style={{ color: 'var(--text-primary)' }}>
+                              {ep.title}
+                            </p>
+                          </button>
+                          {ep.episodeNumber !== null && (
+                            <button
+                              type="button"
+                              onClick={() => onToggleEpisodeComplete(ep.episodeNumber!)}
+                              className="shrink-0 px-2.5 py-1 rounded-lg border text-[11px] font-medium inline-flex items-center gap-1 cursor-pointer"
+                              style={{
+                                backgroundColor: isEpDone ? 'var(--accent-soft)' : 'var(--bg-canvas)',
+                                borderColor: isEpDone ? 'var(--accent)' : 'var(--border-hairline)',
+                                color: isEpDone ? 'var(--accent)' : 'var(--text-muted)',
+                              }}
+                            >
+                              <Check className="w-3 h-3" />
+                              <span>{isEpDone ? 'Done' : 'Mark'}</span>
+                            </button>
+                          )}
+                        </div>
+                      );
+                    })}
+                  </div>
+                </section>
+              ))}
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* VIEW 2: EPISODE READER */}
+      {seerahView === 'reader' && (!currentEpisode ? (
         <div className="py-20 text-center">
           <p className="font-editorial text-lg" style={{ color: 'var(--text-secondary)' }}>
             No Seerah episodes loaded yet.
@@ -1311,8 +1729,26 @@ export const SeerahTimeline: React.FC<SeerahTimelineProps> = ({
             </FloatingRightRail>
           )}
 
-          {/* MAIN COLUMN: Episode Header + Scroll-Reveal Segments */}
+          {/* MAIN COLUMN: Back-to-Map Pill + Episode Header + Scroll-Reveal Segments */}
           <div className="max-w-3xl mx-auto w-full">
+          {returnToMapSnapshot && (
+            <div className="sticky top-[calc(env(safe-area-inset-top,0px)+62px)] z-[25] flex items-center justify-start mb-3.5 pointer-events-none">
+              <button
+                type="button"
+                onClick={handleReturnToMap}
+                className="pointer-events-auto inline-flex items-center gap-2 px-3.5 py-2 rounded-full border text-xs font-medium shadow-md backdrop-blur-md transition-all hover:opacity-90 active:scale-[0.99] cursor-pointer"
+                style={{
+                  backgroundColor: 'color-mix(in srgb, var(--bg-elevated) 94%, transparent)',
+                  borderColor: 'var(--accent)',
+                  color: 'var(--accent)',
+                }}
+              >
+                <ArrowLeft className="w-3.5 h-3.5 shrink-0" />
+                <span>Back to Map at {returnToMapSnapshot.locationLabel}</span>
+              </button>
+            </div>
+          )}
+
           {/* Episode Header Card */}
           <header
             className="rounded-2xl border px-5 py-6 sm:px-8 sm:py-7 text-center"
@@ -1430,7 +1866,13 @@ export const SeerahTimeline: React.FC<SeerahTimelineProps> = ({
           </header>
 
           {/* Phone-only interactive sticky Episode + Segment jumper pill */}
-          <div className="md:hidden sticky top-[calc(env(safe-area-inset-top,0px)+62px)] z-20 flex flex-col items-center mt-4 mb-2">
+          <div
+            className={`md:hidden sticky ${
+              returnToMapSnapshot
+                ? 'top-[calc(env(safe-area-inset-top,0px)+108px)]'
+                : 'top-[calc(env(safe-area-inset-top,0px)+62px)]'
+            } z-20 flex flex-col items-center mt-4 mb-2`}
+          >
             <button
               type="button"
               onClick={() => setMobileSegmentsOpen((v) => !v)}
@@ -1527,9 +1969,14 @@ export const SeerahTimeline: React.FC<SeerahTimelineProps> = ({
                 settings={settings}
                 dataVersion={dataVersion}
                 isBookmarked={bookmarkedEventIds.has(ev.event_id)}
+                folderColors={bookmarkFolderColorsByEventId?.get(ev.event_id)}
+                isCompleted={
+                  completedEventsSet.has(ev.event_id) || isCurrentEpisodeCompleted
+                }
                 note={notesByEventId[ev.event_id]}
                 registerRef={registerSegmentRef}
                 onToggleBookmark={onToggleBookmark}
+                onToggleComplete={onToggleEventComplete}
                 onSaveNote={onSaveNote}
                 onJumpToVerse={onJumpToVerse}
                 onFilterByPerson={(person) => {
@@ -1541,7 +1988,62 @@ export const SeerahTimeline: React.FC<SeerahTimelineProps> = ({
             ))}
           </div>
 
-          <OrnamentDivider className="my-10" />
+          <OrnamentDivider className="my-8" />
+
+          {/* Calm Episode Discovery Completion Bar */}
+          {currentEpisode.episodeNumber !== null && (
+            <div
+              className="mb-6 rounded-2xl border p-4 sm:p-5 flex flex-wrap items-center justify-between gap-3"
+              style={{
+                backgroundColor: isCurrentEpisodeCompleted
+                  ? 'var(--accent-soft)'
+                  : 'var(--bg-elevated)',
+                borderColor: isCurrentEpisodeCompleted
+                  ? 'var(--accent)'
+                  : 'var(--border-hairline)',
+              }}
+            >
+              <div>
+                <p
+                  className="text-xs font-semibold flex items-center gap-1.5"
+                  style={{
+                    color: isCurrentEpisodeCompleted ? 'var(--accent)' : 'var(--text-primary)',
+                  }}
+                >
+                  <CheckCircle2 className="w-4 h-4" />
+                  <span>
+                    {isCurrentEpisodeCompleted
+                      ? `Episode ${currentEpisode.episodeNumber} Illuminated on Journey Map`
+                      : `Finished studying Episode ${currentEpisode.episodeNumber}?`}
+                  </span>
+                </p>
+                <p className="text-[11.5px] mt-0.5" style={{ color: 'var(--text-secondary)' }}>
+                  {isCurrentEpisodeCompleted
+                    ? 'Progress saved privately on this device. Every episode remains open anytime.'
+                    : 'Illuminate this milestone on your Seerah Journey Map.'}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => onToggleEpisodeComplete(currentEpisode.episodeNumber!)}
+                className="px-3.5 py-2 rounded-xl text-xs font-medium inline-flex items-center gap-1.5 cursor-pointer transition-opacity hover:opacity-90"
+                style={{
+                  backgroundColor: isCurrentEpisodeCompleted
+                    ? 'var(--bg-elevated)'
+                    : 'var(--accent)',
+                  color: isCurrentEpisodeCompleted
+                    ? 'var(--accent)'
+                    : 'var(--accent-contrast)',
+                  border: isCurrentEpisodeCompleted ? '1px solid var(--accent)' : 'none',
+                }}
+              >
+                <Check className="w-3.5 h-3.5" />
+                <span>
+                  {isCurrentEpisodeCompleted ? 'Completed' : 'Mark Episode Completed'}
+                </span>
+              </button>
+            </div>
+          )}
 
           {/* Bottom Episode Transition Bar */}
           <div className="flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-3">
@@ -1601,7 +2103,7 @@ export const SeerahTimeline: React.FC<SeerahTimelineProps> = ({
           </div>
           </div>
         </div>
-      )}
+      ))}
 
       {/* Timeline Index Drawer (Browse by Episode 1–101 or Era + Instant Search) */}
       {drawerOpen && (

@@ -20,8 +20,8 @@ export const OfflineReadinessBadge: React.FC<OfflineReadinessBadgeProps> = ({
 
   const content = (
     <div
-      className={`inline-flex items-center gap-2 rounded-full border transition-colors ${
-        compact ? 'px-3 py-1 text-[11px]' : 'px-3.5 py-2 text-xs'
+      className={`inline-flex items-center gap-2 border transition-colors max-w-full ${
+        compact ? 'px-3 py-1.5 rounded-2xl sm:rounded-full text-[11px]' : 'px-3.5 py-2 rounded-2xl sm:rounded-full text-xs'
       }`}
       style={{
         backgroundColor: isReady ? 'var(--accent-soft)' : 'var(--bg-surface)',
@@ -30,7 +30,7 @@ export const OfflineReadinessBadge: React.FC<OfflineReadinessBadgeProps> = ({
       }}
     >
       <Icon className={`${compact ? 'w-3 h-3' : 'w-3.5 h-3.5'} shrink-0`} />
-      <span className="font-medium leading-snug tabular-nums">
+      <span className="font-medium leading-snug tabular-nums break-words">
         {status.detailSummary}
       </span>
     </div>

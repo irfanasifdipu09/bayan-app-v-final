@@ -34,6 +34,7 @@ import { OrnamentDivider } from './OrnamentDivider';
 interface HadithViewProps {
   settings: AppSettings;
   bookmarkedIds: Set<string>;
+  folderColorsByRefId?: Map<string, string[]>;
   notesByRefId: Record<string, PersonalNote>;
   initialCollectionId?: string | null;
   initialSectionNo?: string | null;
@@ -50,6 +51,7 @@ interface HadithViewProps {
 export const HadithView: React.FC<HadithViewProps> = ({
   settings,
   bookmarkedIds,
+  folderColorsByRefId,
   notesByRefId,
   initialCollectionId,
   initialSectionNo,
@@ -461,6 +463,17 @@ export const HadithView: React.FC<HadithViewProps> = ({
                     </div>
 
                     <div className="flex items-center gap-1">
+                      {(folderColorsByRefId?.get(refId) || []).length > 0 && (
+                        <span className="inline-flex items-center gap-1 mr-1" aria-hidden="true">
+                          {(folderColorsByRefId?.get(refId) || []).slice(0, 3).map((hex, i) => (
+                            <span
+                              key={`${hex}-${i}`}
+                              className="w-2 h-2 rounded-full"
+                              style={{ backgroundColor: hex }}
+                            />
+                          ))}
+                        </span>
+                      )}
                       <button
                         type="button"
                         onClick={() =>
@@ -477,8 +490,8 @@ export const HadithView: React.FC<HadithViewProps> = ({
                           color: isBookmarked ? 'var(--accent)' : 'var(--text-muted)',
                           backgroundColor: isBookmarked ? 'var(--accent-soft)' : 'transparent',
                         }}
-                        aria-label={isBookmarked ? 'Remove bookmark' : 'Bookmark Hadith'}
-                        title={isBookmarked ? 'Bookmarked' : 'Bookmark'}
+                        aria-label={isBookmarked ? 'Manage bookmark folders' : 'Bookmark Hadith'}
+                        title={isBookmarked ? 'Bookmarked (manage folders)' : 'Bookmark to folder'}
                       >
                         <Bookmark
                           className="w-4 h-4"

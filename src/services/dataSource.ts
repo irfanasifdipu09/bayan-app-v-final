@@ -1223,6 +1223,9 @@ function normalizeSurahData(raw: unknown, fallbackSurahNumber: number): AppSurah
           const meaningEn = String(
             w.meaning_en ?? w.gloss_en ?? w.translation ?? w.meaning ?? w.en ?? ''
           ).trim();
+          const meaningBn = String(
+            w.meaning_bn ?? w.gloss_bn ?? w.translation_bn ?? w.meaningBn ?? w.bn ?? ''
+          ).trim();
           const rootStr =
             typeof w.root === 'string' && w.root.trim()
               ? w.root.trim()
@@ -1238,6 +1241,8 @@ function normalizeSurahData(raw: unknown, fallbackSurahNumber: number): AppSurah
             transliteration: String(w.transliteration ?? w.translit ?? ''),
             gloss_en: meaningEn,
             meaning_en: meaningEn,
+            gloss_bn: meaningBn || undefined,
+            meaning_bn: meaningBn || undefined,
             root_ar: rootStr,
             root: rootStr,
             morphology: grammarNote,

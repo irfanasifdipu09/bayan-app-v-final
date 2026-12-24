@@ -1,4 +1,5 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import {
   ArrowRight,
   BookOpen,
@@ -7,6 +8,7 @@ import {
   Crosshair,
   Loader2,
   MapPin,
+  Pin,
   RefreshCw,
   ScrollText,
   Sparkles,
@@ -19,6 +21,7 @@ import type {
   PrayerMonthCache,
   PrayerSettings,
   QuranReadMode,
+  SeerahEvent,
   SeerahTimelinePayload,
   SurahIndexPayload,
 } from '../types/schema';
@@ -36,6 +39,7 @@ import {
   resolveAdjustedHijri,
   toArabicDigits,
 } from '../services/prayerService';
+import { loadAllCachedSurahs, loadSeerahTimeline, loadSurah } from '../services/dataSource';
 import { loadDailyHadith } from '../services/hadithService';
 import { getOfflineReadinessStatus, type OfflineReadinessStatus } from '../services/offlineSync';
 import { resolveDigestForAyah } from '../utils/study';
@@ -91,9 +95,34 @@ export const HomeView: React.FC<HomeViewProps> = ({
   const [gpsError, setGpsError] = useState<string | null>(null);
   const [customCity, setCustomCity] = useState(prayerCfg.city);
   const [customCountry, setCustomCountry] = useState(prayerCfg.country);
-  const locRef = useRef<HTMLDivElement | null>(null);
+  const locButtonRef = useRef<HTMLButtonElement | null>(null);
+  const locPanelRef = useRef<HTMLDivElement | null>(null);
+  const [locCoords, setLocCoords] = useState<{
+    top: number;
+    left: number;
+    width: number;
+    maxHeight: number;
+  }>({ top: 72, left: 12, width: 300, maxHeight: 460 });
 
   const [momentTab, setMomentTab] = useState<MomentTab>('ayah');
+  const [ayahRefreshCount, setAyahRefreshCount] = useState(0);
+  const [ayahRefreshing, setAyahRefreshing] = useState(false);
+  const [customFeaturedAyah, setCustomFeaturedAyah] = useState<{
+    surahNumber: number;
+    surahName: string;
+    ayahNumber: number;
+    verseKey: string;
+    arabic: string;
+    translationEn: string;
+    headline?: string;
+  } | null>(null);
+
+  const [seerahRefreshCount, setSeerahRefreshCount] = useState(0);
+  const [seerahRefreshing, setSeerahRefreshing] = useState(false);
+  const [extraSeerahEvents, setExtraSeerahEvents] = useState<SeerahEvent[] | null>(null);
+
+  const [hadithRefreshCount, setHadithRefreshCount] = useState(0);
+  const [hadithRefreshing, setHadithRefreshing] = useState(false);
   const [dailyHadith, setDailyHadith] = useState<{
     collectionId: string;
     collectionTitle: string;
@@ -125,6 +154,17 @@ export const HomeView: React.FC<HomeViewProps> = ({
     monthData,
   ]);
 
+  const isAllOfflineDownloaded = useMemo(() => {
+    if (!offlineStatus) return false;
+    return (
+      offlineStatus.isFullyReady ||
+      (offlineStatus.isCoreReady &&
+        offlineStatus.hadithCount >= 9 &&
+        offlineStatus.prayerMonthsCount >= 1 &&
+        !offlineStatus.fullTafsirMode)
+    );
+  }, [offlineStatus]);
+
   const arabicFontClass =
     settings.arabic_font === 'scheherazade' ? 'font-arabic-scheherazade' : 'font-arabic-amiri';
 
@@ -134,16 +174,55 @@ export const HomeView: React.FC<HomeViewProps> = ({
     return () => window.clearInterval(timer);
   }, []);
 
-  // Dismiss location picker on outside click
+  // Measure safe viewport coordinates for Location Popover across phones & tablets
+  useLayoutEffect(() => {
+    if (!locPopoverOpen) return;
+    const margin = 12;
+    const updatePosition = () => {
+      const vw = window.innerWidth;
+      const vh = window.innerHeight;
+      const rect = locButtonRef.current?.getBoundingClientRect();
+      const top = rect ? Math.max(margin, rect.bottom + 8) : 72;
+      const maxHeight = Math.max(220, vh - top - margin);
+
+      if (vw < 640) {
+        setLocCoords({
+          top,
+          left: margin,
+          width: Math.max(240, vw - margin * 2),
+          maxHeight,
+        });
+      } else {
+        const width = Math.min(320, vw - margin * 2);
+        const preferredLeft = rect ? rect.right - width : vw - width - margin;
+        const left = Math.max(margin, Math.min(preferredLeft, vw - width - margin));
+        setLocCoords({ top, left, width, maxHeight });
+      }
+    };
+
+    updatePosition();
+    window.addEventListener('resize', updatePosition);
+    return () => window.removeEventListener('resize', updatePosition);
+  }, [locPopoverOpen]);
+
+  // Dismiss location picker on outside click or Escape
   useEffect(() => {
     if (!locPopoverOpen) return;
     const onOutside = (e: MouseEvent) => {
-      if (locRef.current && !locRef.current.contains(e.target as Node)) {
-        setLocPopoverOpen(false);
-      }
+      const target = e.target as Node | null;
+      if (locButtonRef.current && target && locButtonRef.current.contains(target)) return;
+      if (locPanelRef.current && target && locPanelRef.current.contains(target)) return;
+      setLocPopoverOpen(false);
+    };
+    const onEsc = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setLocPopoverOpen(false);
     };
     document.addEventListener('mousedown', onOutside);
-    return () => document.removeEventListener('mousedown', onOutside);
+    document.addEventListener('keydown', onEsc);
+    return () => {
+      document.removeEventListener('mousedown', onOutside);
+      document.removeEventListener('keydown', onEsc);
+    };
   }, [locPopoverOpen]);
 
   const fetchPrayerCalendar = useCallback(
@@ -186,19 +265,23 @@ export const HomeView: React.FC<HomeViewProps> = ({
     fetchPrayerCalendar(false);
   }, [fetchPrayerCalendar]);
 
-  // Daily Sahih Hadith (loaded lazily from 40 Hadith Nawawi, cached in IndexedDB)
+  // Daily Sahih Hadith (loaded independently so refreshing Hadith never changes Ayah or Seerah)
   const daySeed = useMemo(() => getDayOfYear(now), [now.getDate(), now.getMonth(), now.getFullYear()]);
   useEffect(() => {
     let active = true;
-    loadDailyHadith(daySeed)
+    if (hadithRefreshCount > 0) setHadithRefreshing(true);
+    loadDailyHadith(daySeed + hadithRefreshCount * 23)
       .then((h) => {
         if (active) setDailyHadith(h);
       })
-      .catch(() => {});
+      .catch(() => {})
+      .finally(() => {
+        if (active) setHadithRefreshing(false);
+      });
     return () => {
       active = false;
     };
-  }, [daySeed]);
+  }, [daySeed, hadithRefreshCount]);
 
   // Resolve today's day record from cached monthly calendar
   const todayIdx = useMemo(() => {
@@ -300,8 +383,8 @@ export const HomeView: React.FC<HomeViewProps> = ({
   const lastReadingAyahForSurah =
     lastRead.reading_positions?.[String(lastRead.surah_number)] || lastRead.ayah_number || 1;
 
-  // Featured Ayah of the Day (from currently loaded surah if available)
-  const featuredAyah = useMemo(() => {
+  // Default Featured Ayah (overridden independently when user refreshes Featured Ayah)
+  const defaultFeaturedAyah = useMemo(() => {
     const verses = Array.isArray(currentSurah?.verses) ? currentSurah.verses : [];
     if (!currentSurah || verses.length === 0) return null;
     const picked = verses[daySeed % verses.length];
@@ -317,23 +400,116 @@ export const HomeView: React.FC<HomeViewProps> = ({
     };
   }, [currentSurah, daySeed]);
 
-  // Featured Seerah Moment of the Day
+  const featuredAyah = customFeaturedAyah || defaultFeaturedAyah;
+
+  const handleRefreshAyah = async () => {
+    if (ayahRefreshing) return;
+    const nextCount = ayahRefreshCount + 1;
+    setAyahRefreshCount(nextCount);
+    setAyahRefreshing(true);
+    const currentKey = featuredAyah?.verseKey;
+
+    try {
+      const toFeatured = (surahData: AppSurahData, seedNum: number) => {
+        const vs = Array.isArray(surahData.verses) ? surahData.verses : [];
+        if (vs.length === 0) return null;
+        let idx = Math.abs(seedNum) % vs.length;
+        if (vs.length > 1 && vs[idx].verse_key === currentKey) {
+          idx = (idx + 1) % vs.length;
+        }
+        const picked = vs[idx];
+        const resolved = resolveDigestForAyah(surahData, picked);
+        return {
+          surahNumber: surahData.surah_number,
+          surahName: surahData.name_en,
+          ayahNumber: picked.ayah_number,
+          verseKey: picked.verse_key,
+          arabic: picked.arabic_uthmani ?? picked.arabic ?? picked.text_uthmani ?? '',
+          translationEn: picked.translation_en,
+          headline: resolved.digest.headline,
+        };
+      };
+
+      const indexList = Array.isArray(surahIndex?.surahs) ? surahIndex.surahs : [];
+      if (indexList.length > 1) {
+        const targetMeta =
+          indexList[Math.abs(daySeed * 3 + nextCount * 17) % indexList.length];
+        if (targetMeta) {
+          const loaded = await loadSurah(targetMeta.surah_number, settings).catch(() => null);
+          if (loaded?.data?.verses?.length) {
+            const candidate = toFeatured(loaded.data, daySeed + nextCount * 7);
+            if (candidate) {
+              setCustomFeaturedAyah(candidate);
+              return;
+            }
+          }
+        }
+      }
+
+      const cachedList = await loadAllCachedSurahs(settings).catch(() => []);
+      if (cachedList.length > 0) {
+        const poolSurah = cachedList[Math.abs(daySeed + nextCount * 5) % cachedList.length];
+        const candidate = toFeatured(poolSurah, daySeed + nextCount * 11);
+        if (candidate) {
+          setCustomFeaturedAyah(candidate);
+          return;
+        }
+      }
+
+      if (currentSurah?.verses?.length) {
+        const candidate = toFeatured(currentSurah, daySeed + nextCount);
+        if (candidate) setCustomFeaturedAyah(candidate);
+      }
+    } finally {
+      setAyahRefreshing(false);
+    }
+  };
+
+  // Featured Seerah Moment (refreshing Seerah only cycles Seerah)
+  const seerahEventsPool = useMemo(() => {
+    if (extraSeerahEvents && extraSeerahEvents.length > 0) return extraSeerahEvents;
+    return Array.isArray(seerahTimeline?.events) ? seerahTimeline.events : [];
+  }, [extraSeerahEvents, seerahTimeline]);
+
   const featuredSeerah = useMemo(() => {
-    const events = Array.isArray(seerahTimeline?.events) ? seerahTimeline.events : [];
-    if (events.length === 0) return null;
-    return events[daySeed % events.length];
-  }, [seerahTimeline, daySeed]);
+    if (seerahEventsPool.length === 0) return null;
+    const idx = Math.abs(daySeed + seerahRefreshCount * 17) % seerahEventsPool.length;
+    return seerahEventsPool[idx];
+  }, [seerahEventsPool, daySeed, seerahRefreshCount]);
+
+  const handleRefreshSeerah = async () => {
+    if (seerahRefreshing) return;
+    setSeerahRefreshCount((c) => c + 1);
+    if (seerahEventsPool.length <= 12) {
+      setSeerahRefreshing(true);
+      try {
+        const res = await loadSeerahTimeline(settings);
+        if (res.timeline?.events?.length > seerahEventsPool.length) {
+          setExtraSeerahEvents(res.timeline.events);
+        }
+      } catch {
+        // Ignore gracefully offline
+      } finally {
+        setSeerahRefreshing(false);
+      }
+    }
+  };
+
+  const handleRefreshHadith = () => {
+    if (hadithRefreshing) return;
+    setHadithRefreshCount((c) => c + 1);
+  };
 
   const locationDisplay = prayerCfg.use_gps
     ? 'Current Location (GPS)'
     : `${prayerCfg.city}, ${prayerCfg.country}`;
 
   return (
-    <div className="max-w-4xl mx-auto px-4 sm:px-6 pt-6 pb-28 md:pb-20 space-y-6 animate-fade-in">
+    <div className="max-w-4xl mx-auto px-4 sm:px-6 pt-5 sm:pt-6 pb-28 md:pb-20 space-y-6 animate-fade-in">
       {/* 1. TOP GREETING & DUAL CALENDAR BAR */}
       <section className="flex flex-col gap-4">
-        <div className="flex flex-wrap items-start justify-between gap-4">
-          <div className="min-w-0">
+        <div className="flex flex-col sm:flex-row sm:items-start sm:justify-between gap-3.5 sm:gap-4">
+          <div className="min-w-0 flex-1">
             <p
               dir="rtl"
               lang="ar"
@@ -351,7 +527,7 @@ export const HomeView: React.FC<HomeViewProps> = ({
             <p className="text-xs sm:text-sm mt-1" style={{ color: 'var(--text-muted)' }}>
               {greeting.sub}
             </p>
-            {offlineStatus && (
+            {offlineStatus && !isAllOfflineDownloaded && (
               <div className="mt-2.5">
                 <OfflineReadinessBadge
                   status={offlineStatus}
@@ -362,9 +538,10 @@ export const HomeView: React.FC<HomeViewProps> = ({
             )}
           </div>
 
-          {/* Location Pill + Popover */}
-          <div ref={locRef} className="relative shrink-0">
+          {/* Location Pill + Portal Popover */}
+          <div className="relative shrink-0 self-start">
             <button
+              ref={locButtonRef}
               type="button"
               onClick={() => {
                 setCustomCity(prayerCfg.city);
@@ -372,7 +549,7 @@ export const HomeView: React.FC<HomeViewProps> = ({
                 setGpsError(null);
                 setLocPopoverOpen((v) => !v);
               }}
-              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-full border text-xs font-medium transition-colors cursor-pointer hover:opacity-85"
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-full border text-xs font-medium transition-colors cursor-pointer hover:opacity-85 max-w-full"
               style={{
                 backgroundColor: 'var(--bg-elevated)',
                 borderColor: 'var(--border-strong)',
@@ -381,17 +558,26 @@ export const HomeView: React.FC<HomeViewProps> = ({
               aria-expanded={locPopoverOpen}
             >
               <MapPin className="w-3.5 h-3.5 shrink-0" style={{ color: 'var(--accent)' }} />
-              <span className="truncate max-w-[180px]">{locationDisplay}</span>
+              <span className="truncate max-w-[200px] sm:max-w-[180px]">{locationDisplay}</span>
             </button>
 
-            {locPopoverOpen && (
-              <div
-                className="absolute right-0 mt-2 w-72 sm:w-80 rounded-2xl border p-4 shadow-xl z-40 animate-fade-in"
-                style={{
-                  backgroundColor: 'var(--bg-elevated)',
-                  borderColor: 'var(--border-strong)',
-                }}
-              >
+            {locPopoverOpen &&
+              typeof document !== 'undefined' &&
+              createPortal(
+                <div
+                  ref={locPanelRef}
+                  role="dialog"
+                  aria-label="Prayer Location"
+                  className="fixed rounded-2xl border p-4 shadow-xl z-50 animate-fade-in overflow-y-auto"
+                  style={{
+                    top: `${locCoords.top}px`,
+                    left: `${locCoords.left}px`,
+                    width: `${locCoords.width}px`,
+                    maxHeight: `${locCoords.maxHeight}px`,
+                    backgroundColor: 'var(--bg-elevated)',
+                    borderColor: 'var(--border-strong)',
+                  }}
+                >
                 <div className="flex items-center justify-between mb-3">
                   <p className="text-xs font-semibold" style={{ color: 'var(--text-primary)' }}>
                     Prayer Location
@@ -527,7 +713,8 @@ export const HomeView: React.FC<HomeViewProps> = ({
                     Set City
                   </button>
                 </form>
-              </div>
+              </div>,
+              document.body
             )}
           </div>
         </div>
@@ -866,6 +1053,34 @@ export const HomeView: React.FC<HomeViewProps> = ({
                 )}
               </p>
 
+              {/* Pinned Last Read Dedicated Spotlight */}
+              {lastRead.pinned && (
+                <button
+                  type="button"
+                  onClick={() =>
+                    onOpenQuran(
+                      lastRead.pinned!.surah_number,
+                      lastRead.pinned!.ayah_number,
+                      'flow'
+                    )
+                  }
+                  className="mt-3 w-full rounded-xl border px-3 py-2 flex items-center justify-between gap-2 text-left cursor-pointer hover:opacity-90"
+                  style={{
+                    backgroundColor: 'var(--accent-soft)',
+                    borderColor: 'var(--accent)',
+                  }}
+                >
+                  <div className="flex items-center gap-2 min-w-0">
+                    <Pin className="w-3.5 h-3.5 shrink-0" style={{ color: 'var(--accent)' }} fill="currentColor" />
+                    <span className="text-xs font-medium truncate" style={{ color: 'var(--text-primary)' }}>
+                      Pinned: {lastRead.pinned.surah_name || `Surah ${lastRead.pinned.surah_number}`} ·{' '}
+                      {lastRead.pinned.surah_number}:{lastRead.pinned.ayah_number}
+                    </span>
+                  </div>
+                  <ArrowRight className="w-3.5 h-3.5 shrink-0" style={{ color: 'var(--accent)' }} />
+                </button>
+              )}
+
               {/* Quick Surah Chips */}
               <div className="mt-3 flex flex-wrap gap-1.5">
                 {[
@@ -979,7 +1194,7 @@ export const HomeView: React.FC<HomeViewProps> = ({
             Moment of the Day
           </h2>
           <div
-            className="inline-flex items-center p-0.5 rounded-lg border"
+            className="inline-flex items-center p-0.5 rounded-lg border max-w-full overflow-x-auto"
             style={{
               backgroundColor: 'var(--bg-surface)',
               borderColor: 'var(--border-hairline)',
@@ -1002,7 +1217,7 @@ export const HomeView: React.FC<HomeViewProps> = ({
                   role="tab"
                   aria-selected={active}
                   onClick={() => setMomentTab(key)}
-                  className="px-3 py-1 rounded-md text-[11px] font-medium cursor-pointer transition-colors whitespace-nowrap"
+                  className="px-2.5 sm:px-3 py-1 rounded-md text-[11px] font-medium cursor-pointer transition-colors whitespace-nowrap"
                   style={{
                     backgroundColor: active ? 'var(--bg-elevated)' : 'transparent',
                     color: active ? 'var(--text-primary)' : 'var(--text-muted)',
@@ -1017,7 +1232,7 @@ export const HomeView: React.FC<HomeViewProps> = ({
         </div>
 
         <article
-          className="rounded-2xl border p-6 sm:p-7 transition-colors"
+          className="rounded-2xl border p-4 sm:p-7 transition-colors"
           style={{
             backgroundColor: 'var(--bg-elevated)',
             borderColor: 'var(--border-hairline)',
@@ -1025,24 +1240,42 @@ export const HomeView: React.FC<HomeViewProps> = ({
         >
           {momentTab === 'ayah' && featuredAyah && (
             <div className="space-y-4">
-              <div className="flex items-center justify-between gap-2">
+              <div className="flex flex-wrap items-center justify-between gap-2">
                 <span
                   className="text-xs font-semibold tabular-nums"
                   style={{ color: 'var(--accent)' }}
                 >
                   {featuredAyah.surahName} · {featuredAyah.verseKey}
                 </span>
-                <button
-                  type="button"
-                  onClick={() =>
-                    onOpenQuran(featuredAyah.surahNumber, featuredAyah.ayahNumber, 'card')
-                  }
-                  className="inline-flex items-center gap-1 text-xs font-medium cursor-pointer hover:underline"
-                  style={{ color: 'var(--accent)' }}
-                >
-                  <span>Open in Learn</span>
-                  <ArrowRight className="w-3.5 h-3.5" />
-                </button>
+                <div className="flex items-center gap-2 shrink-0">
+                  <button
+                    type="button"
+                    onClick={handleRefreshAyah}
+                    disabled={ayahRefreshing}
+                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border text-[11px] font-medium cursor-pointer transition-colors hover:opacity-85 disabled:opacity-60"
+                    style={{
+                      backgroundColor: 'var(--bg-surface)',
+                      borderColor: 'var(--border-hairline)',
+                      color: 'var(--text-secondary)',
+                    }}
+                    aria-label="Refresh Featured Ayah"
+                    title="Show another Ayah"
+                  >
+                    <RefreshCw className={`w-3 h-3 ${ayahRefreshing ? 'animate-spin' : ''}`} />
+                    <span>Refresh</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      onOpenQuran(featuredAyah.surahNumber, featuredAyah.ayahNumber, 'card')
+                    }
+                    className="inline-flex items-center gap-1 text-xs font-medium cursor-pointer hover:underline"
+                    style={{ color: 'var(--accent)' }}
+                  >
+                    <span>Open in Learn</span>
+                    <ArrowRight className="w-3.5 h-3.5" />
+                  </button>
+                </div>
               </div>
               {featuredAyah.arabic && (
                 <p
@@ -1073,22 +1306,40 @@ export const HomeView: React.FC<HomeViewProps> = ({
 
           {momentTab === 'seerah' && featuredSeerah && (
             <div className="space-y-3">
-              <div className="flex items-center justify-between gap-2">
+              <div className="flex flex-wrap items-center justify-between gap-2">
                 <span className="text-xs font-semibold" style={{ color: 'var(--accent)' }}>
                   {featuredSeerah.era_label}
                   {featuredSeerah.date_hijri_approx
                     ? ` · ${featuredSeerah.date_hijri_approx}`
                     : ''}
                 </span>
-                <button
-                  type="button"
-                  onClick={() => onOpenSeerah(featuredSeerah.event_id)}
-                  className="inline-flex items-center gap-1 text-xs font-medium cursor-pointer hover:underline"
-                  style={{ color: 'var(--accent)' }}
-                >
-                  <span>Read in Seerah</span>
-                  <ArrowRight className="w-3.5 h-3.5" />
-                </button>
+                <div className="flex items-center gap-2 shrink-0">
+                  <button
+                    type="button"
+                    onClick={handleRefreshSeerah}
+                    disabled={seerahRefreshing}
+                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border text-[11px] font-medium cursor-pointer transition-colors hover:opacity-85 disabled:opacity-60"
+                    style={{
+                      backgroundColor: 'var(--bg-surface)',
+                      borderColor: 'var(--border-hairline)',
+                      color: 'var(--text-secondary)',
+                    }}
+                    aria-label="Refresh Seerah Moment"
+                    title="Show another Seerah Moment"
+                  >
+                    <RefreshCw className={`w-3 h-3 ${seerahRefreshing ? 'animate-spin' : ''}`} />
+                    <span>Refresh</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => onOpenSeerah(featuredSeerah.event_id)}
+                    className="inline-flex items-center gap-1 text-xs font-medium cursor-pointer hover:underline"
+                    style={{ color: 'var(--accent)' }}
+                  >
+                    <span>Read in Seerah</span>
+                    <ArrowRight className="w-3.5 h-3.5" />
+                  </button>
+                </div>
               </div>
               <h3
                 className="font-editorial text-xl sm:text-2xl font-medium leading-snug"
@@ -1107,7 +1358,7 @@ export const HomeView: React.FC<HomeViewProps> = ({
 
           {momentTab === 'hadith' && dailyHadith && (
             <div className="space-y-4">
-              <div className="flex items-center justify-between gap-2">
+              <div className="flex flex-wrap items-center justify-between gap-2">
                 <div className="flex items-center gap-2 min-w-0">
                   <ScrollText className="w-3.5 h-3.5 shrink-0" style={{ color: 'var(--accent)' }} />
                   <span className="text-xs font-semibold truncate" style={{ color: 'var(--accent)' }}>
@@ -1122,15 +1373,33 @@ export const HomeView: React.FC<HomeViewProps> = ({
                     </span>
                   )}
                 </div>
-                <button
-                  type="button"
-                  onClick={() => onOpenHadith(dailyHadith.collectionId)}
-                  className="inline-flex items-center gap-1 text-xs font-medium cursor-pointer hover:underline shrink-0"
-                  style={{ color: 'var(--accent)' }}
-                >
-                  <span>Browse Hadith</span>
-                  <ArrowRight className="w-3.5 h-3.5" />
-                </button>
+                <div className="flex items-center gap-2 shrink-0">
+                  <button
+                    type="button"
+                    onClick={handleRefreshHadith}
+                    disabled={hadithRefreshing}
+                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border text-[11px] font-medium cursor-pointer transition-colors hover:opacity-85 disabled:opacity-60"
+                    style={{
+                      backgroundColor: 'var(--bg-surface)',
+                      borderColor: 'var(--border-hairline)',
+                      color: 'var(--text-secondary)',
+                    }}
+                    aria-label="Refresh Sahih Hadith"
+                    title="Show another Sahih Hadith"
+                  >
+                    <RefreshCw className={`w-3 h-3 ${hadithRefreshing ? 'animate-spin' : ''}`} />
+                    <span>Refresh</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => onOpenHadith(dailyHadith.collectionId)}
+                    className="inline-flex items-center gap-1 text-xs font-medium cursor-pointer hover:underline shrink-0"
+                    style={{ color: 'var(--accent)' }}
+                  >
+                    <span>Browse Hadith</span>
+                    <ArrowRight className="w-3.5 h-3.5" />
+                  </button>
+                </div>
               </div>
               {dailyHadith.arabicText && (
                 <p

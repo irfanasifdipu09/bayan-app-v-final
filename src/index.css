@@ -257,11 +257,91 @@ input[type="range"].study-slider::-moz-range-thumb {
   box-shadow: 0 1px 3px rgba(0, 0, 0, 0.18);
 }
 
+@keyframes mapPulse {
+  0%, 100% {
+    transform: scale(1);
+    opacity: 0.78;
+  }
+  50% {
+    transform: scale(1.75);
+    opacity: 0;
+  }
+}
+
+@keyframes revelationHalo {
+  0%, 100% {
+    transform: scale(1);
+    opacity: 0.85;
+  }
+  50% {
+    transform: scale(1.42);
+    opacity: 0.25;
+  }
+}
+
+@keyframes windDrift {
+  0% {
+    transform: translate3d(-24px, 8px, 0);
+    opacity: 0;
+  }
+  25% {
+    opacity: 0.55;
+  }
+  75% {
+    opacity: 0.42;
+  }
+  100% {
+    transform: translate3d(34px, -12px, 0);
+    opacity: 0;
+  }
+}
+
+@keyframes emberFloat {
+  0% {
+    transform: translate3d(0px, 12px, 0);
+    opacity: 0;
+  }
+  20% {
+    opacity: 0.7;
+  }
+  80% {
+    opacity: 0.5;
+  }
+  100% {
+    transform: translate3d(22px, -24px, 0);
+    opacity: 0;
+  }
+}
+
+.seerah-pulse-ring {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: mapPulse 2.6s cubic-bezier(0.22, 1, 0.36, 1) infinite;
+}
+
+.seerah-revelation-halo {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: revelationHalo 2.8s ease-in-out infinite;
+}
+
+.seerah-wind-particle {
+  animation: windDrift 10s ease-in-out infinite;
+}
+
+.seerah-ember-mote {
+  animation: emberFloat 8s ease-in-out infinite;
+}
+
 @media (prefers-reduced-motion: reduce) {
   .animate-fade-in,
   .animate-slide-right,
   .animate-slide-left,
-  .animate-slide-up {
+  .animate-slide-up,
+  .seerah-pulse-ring,
+  .seerah-revelation-halo,
+  .seerah-wind-particle,
+  .seerah-ember-mote {
     animation: none;
   }
   html {

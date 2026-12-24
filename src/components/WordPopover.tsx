@@ -4,10 +4,16 @@ import { ChevronDown, X } from 'lucide-react';
 import type { SourceRef, WordMorphology, WordSpotlight } from '../types/schema';
 import { parseTahlilGrammarNote } from '../utils/tahlilParser';
 import { getWordSpotlightText } from '../utils/study';
+import {
+  loadVerseBengaliMeanings,
+  lookupWordBengaliMeaning,
+} from '../services/wordMeaningService';
 import { SourceBadges } from './SourceBadge';
 
 interface WordPopoverProps {
   word: WordMorphology;
+  verseKey?: string;
+  wordIndex?: number;
   anchorRect: DOMRect | null;
   arabicFontClass: string;
   showTransliteration: boolean;
@@ -28,6 +34,8 @@ const POPOVER_MAX_WIDTH = 336;
  */
 export const WordPopover: React.FC<WordPopoverProps> = ({
   word,
+  verseKey,
+  wordIndex,
   anchorRect,
   arabicFontClass,
   showTransliteration,
@@ -38,6 +46,10 @@ export const WordPopover: React.FC<WordPopoverProps> = ({
   const popoverRef = useRef<HTMLDivElement | null>(null);
   const [rawOpen, setRawOpen] = useState(false);
   const [measured, setMeasured] = useState(false);
+  const [bnMeaning, setBnMeaning] = useState<string>(() =>
+    lookupWordBengaliMeaning(verseKey, word, wordIndex)
+  );
+  const [bnLoading, setBnLoading] = useState(false);
   const [coords, setCoords] = useState<{ top: number; left: number; width: number }>({
     top: -9999,
     left: -9999,
@@ -47,6 +59,34 @@ export const WordPopover: React.FC<WordPopoverProps> = ({
   useEffect(() => {
     setRawOpen(false);
   }, [word.position, word.arabic]);
+
+  useEffect(() => {
+    const syncBn = lookupWordBengaliMeaning(verseKey, word, wordIndex);
+    setBnMeaning(syncBn);
+    if (syncBn || !verseKey) {
+      setBnLoading(false);
+      return;
+    }
+
+    let cancelled = false;
+    setBnLoading(true);
+    loadVerseBengaliMeanings(verseKey)
+      .then((verseMap) => {
+        if (cancelled || !verseMap) return;
+        const resolved =
+          (typeof wordIndex === 'number' && verseMap[wordIndex]) ||
+          (typeof word.position === 'number' && verseMap[word.position]) ||
+          '';
+        if (resolved) setBnMeaning(resolved);
+      })
+      .finally(() => {
+        if (!cancelled) setBnLoading(false);
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [verseKey, word, wordIndex]);
 
   const parsed = useMemo(
     () => parseTahlilGrammarNote(word.grammar_note || word.morphology || ''),
@@ -117,7 +157,7 @@ export const WordPopover: React.FC<WordPopoverProps> = ({
     compute();
     window.addEventListener('resize', compute);
     return () => window.removeEventListener('resize', compute);
-  }, [anchorRect, word.position, word.arabic, rawOpen, matchedSpotlight]);
+  }, [anchorRect, word.position, word.arabic, rawOpen, matchedSpotlight, bnMeaning, bnLoading]);
 
   // Dismiss on Escape, outside click, or scroll (so it never floats detached from its word)
   useEffect(() => {
@@ -184,10 +224,27 @@ export const WordPopover: React.FC<WordPopoverProps> = ({
                 </span>
               )}
             </div>
-            {meaning && (
-              <p className="mt-1.5 text-sm font-semibold leading-snug" style={{ color: 'var(--text-primary)' }}>
-                {meaning}
-              </p>
+            {(meaning || bnMeaning || bnLoading) && (
+              <div className="mt-2 space-y-1">
+                {meaning && (
+                  <p className="text-sm font-semibold leading-snug" style={{ color: 'var(--text-primary)' }}>
+                    {meaning}
+                  </p>
+                )}
+                {bnMeaning ? (
+                  <p
+                    lang="bn"
+                    className="text-sm font-bengali font-medium leading-snug"
+                    style={{ color: 'var(--accent)' }}
+                  >
+                    {bnMeaning}
+                  </p>
+                ) : bnLoading ? (
+                  <p lang="bn" className="text-[11px] font-bengali-ui" style={{ color: 'var(--text-muted)' }}>
+                    বাংলা অর্থ লোড হচ্ছে…
+                  </p>
+                ) : null}
+              </div>
             )}
           </div>
           <button

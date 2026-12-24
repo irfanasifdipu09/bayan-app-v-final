@@ -611,9 +611,100 @@ export function mergeHadithEditions(
   return Array.from(map.values()).sort((a, b) => a.hadithnumber - b.hadithnumber);
 }
 
+const CURATED_OFFLINE_HADITHS = [
+  {
+    collectionId: 'bukhari',
+    collectionTitle: 'Sahih al-Bukhari',
+    hadithNumber: 1,
+    arabicText: 'إِنَّمَا الأَعْمَالُ بِالنِّيَّاتِ، وَإِنَّمَا لِكُلِّ امْرِئٍ مَا نَوَى',
+    englishText:
+      'Actions are judged by intentions, and every person shall receive according to what they intended.',
+    bengaliText:
+      'নিশ্চয়ই সমস্ত কাজ নিয়তের ওপর নির্ভরশীল, আর প্রত্যেক ব্যক্তি তাই পাবে যা সে নিয়ত করবে।',
+    grade: 'Sahih',
+  },
+  {
+    collectionId: 'nawawi',
+    collectionTitle: '40 Hadith Nawawi',
+    hadithNumber: 13,
+    arabicText: 'لَا يُؤْمِنُ أَحَدُكُمْ حَتَّى يُحِبَّ لِأَخِيهِ مَا يُحِبُّ لِنَفْسِهِ',
+    englishText:
+      'None of you truly believes until he loves for his brother what he loves for himself.',
+    bengaliText:
+      'তোমাদের কেউ প্রকৃত মুমিন হতে পারবে না, যতক্ষণ না সে নিজের জন্য যা পছন্দ করে তার ভাইয়ের জন্যও তা পছন্দ করে।',
+    grade: 'Sahih',
+  },
+  {
+    collectionId: 'muslim',
+    collectionTitle: 'Sahih Muslim',
+    hadithNumber: 2564,
+    arabicText: 'إِنَّ اللَّهَ لَا يَنْظُرُ إِلَى صُوَرِكُمْ وَأَمْوَالِكُمْ، وَلَكِنْ يَنْظُرُ إِلَى قُلُوبِكُمْ وَأَعْمَالِكُمْ',
+    englishText:
+      'Indeed, Allah does not look at your appearance or your wealth, but rather He looks at your hearts and your deeds.',
+    bengaliText:
+      'নিশ্চয়ই আল্লাহ তোমাদের চেহারা ও সম্পদের দিকে তাকান না; বরং তিনি তোমাদের অন্তর ও আমলের দিকে তাকান।',
+    grade: 'Sahih',
+  },
+  {
+    collectionId: 'nawawi',
+    collectionTitle: '40 Hadith Nawawi',
+    hadithNumber: 15,
+    arabicText: 'مَنْ كَانَ يُؤْمِنُ بِاللَّهِ وَالْيَوْمِ الآخِرِ فَلْيَقُلْ خَيْرًا أَوْ لِيَصْمُتْ',
+    englishText:
+      'Whoever believes in Allah and the Last Day, let him speak good or remain silent.',
+    bengaliText:
+      'যে ব্যক্তি আল্লাহ ও শেষ দিবসের প্রতি ঈমান রাখে, সে যেন উত্তম কথা বলে অথবা চুপ থাকে।',
+    grade: 'Sahih',
+  },
+  {
+    collectionId: 'tirmidhi',
+    collectionTitle: "Jami' at-Tirmidhi",
+    hadithNumber: 1987,
+    arabicText: 'اتَّقِ اللَّهَ حَيْثُمَا كُنْتَ، وَأَتْبِعِ السَّيِّئَةَ الْحَسَنَةَ تَمْحُهَا، وَخَالِقِ النَّاسَ بِخُلُقٍ حَسَنٍ',
+    englishText:
+      'Be mindful of Allah wherever you are, follow up a bad deed with a good one to erase it, and treat people with good character.',
+    bengaliText:
+      'তুমি যেখানেই থাকো আল্লাহকে ভয় করো, মন্দ কাজের পরপরই ভালো কাজ করো যা তা মিটিয়ে দেবে, এবং মানুষের সাথে উত্তম আচরণ করো।',
+    grade: 'Hasan Sahih',
+  },
+  {
+    collectionId: 'muslim',
+    collectionTitle: 'Sahih Muslim',
+    hadithNumber: 2699,
+    arabicText: 'مَنْ سَلَكَ طَرِيقًا يَلْتَمِسُ فِيهِ عِلْمًا، سَهَّلَ اللَّهُ لَهُ بِهِ طَرِيقًا إِلَى الْجَنَّةِ',
+    englishText:
+      'Whoever treads a path in search of knowledge, Allah will make easy for him the path to Paradise.',
+    bengaliText:
+      'যে ব্যক্তি জ্ঞান অন্বেষণের পথে চলে, আল্লাহ তার জন্য জান্নাতের পথ সহজ করে দেন।',
+    grade: 'Sahih',
+  },
+  {
+    collectionId: 'nawawi',
+    collectionTitle: '40 Hadith Nawawi',
+    hadithNumber: 18,
+    arabicText: 'أَحَبُّ الأَعْمَالِ إِلَى اللَّهِ أَدْوَمُهَا وَإِنْ قَلَّ',
+    englishText:
+      'The most beloved deeds to Allah are those that are most consistent, even if they are small.',
+    bengaliText:
+      'আল্লাহর নিকট সবচেয়ে প্রিয় আমল হলো যা নিয়মিত করা হয়, যদিও তা পরিমাণে অল্প হয়।',
+    grade: 'Sahih',
+  },
+  {
+    collectionId: 'bukhari',
+    collectionTitle: 'Sahih al-Bukhari',
+    hadithNumber: 6116,
+    arabicText: 'لَيْسَ الشَّدِيدُ بِالصُّرَعَةِ، إِنَّمَا الشَّدِيدُ الَّذِي يَمْلِكُ نَفْسَهُ عِنْدَ الْغَضَبِ',
+    englishText:
+      'The strong person is not the one who overpowers others in wrestling; rather, the strong one is the person who controls himself in anger.',
+    bengaliText:
+      'প্রকৃত শক্তিশালী সে নয় যে কুস্তিতে অন্যকে হারিয়ে দেয়; বরং প্রকৃত শক্তিশালী সেই ব্যক্তি যে রাগের সময় নিজেকে সংযত রাখে।',
+    grade: 'Sahih',
+  },
+];
+
 /**
- * Loads one clean daily Sahih Hadith from 40 Hadith Nawawi (cached offline).
- * Falls back gracefully to a well-known curated Sahih narration if offline on first launch.
+ * Loads one clean Sahih Hadith (seeded for daily display or refreshed cleanly on demand).
+ * Uses cached full collections when present and falls back to Nawawi live or curated Sahih narrations.
  */
 export async function loadDailyHadith(daySeed: number): Promise<{
   collectionId: string;
@@ -624,7 +715,56 @@ export async function loadDailyHadith(daySeed: number): Promise<{
   bengaliText: string;
   grade: string;
 }> {
+  const safeSeed = Math.abs(daySeed);
+  const candidates: Array<{ id: string; title: string; slugs: [string, string, string] }> = [
+    { id: 'nawawi', title: '40 Hadith Nawawi', slugs: ['ara-nawawi', 'eng-nawawi', 'ben-nawawi'] },
+    { id: 'qudsi', title: '40 Hadith Qudsi', slugs: ['ara-qudsi', 'eng-qudsi', 'ben-qudsi'] },
+    { id: 'bukhari', title: 'Sahih al-Bukhari', slugs: ['ara-bukhari', 'eng-bukhari', 'ben-bukhari'] },
+    { id: 'muslim', title: 'Sahih Muslim', slugs: ['ara-muslim', 'eng-muslim', 'ben-muslim'] },
+  ];
+
+  // Try locally cached collections first so refreshing never stalls on network
   try {
+    const cachedPools: Array<{
+      id: string;
+      title: string;
+      items: HadithMergedItem[];
+    }> = [];
+
+    for (const c of candidates) {
+      const [arEntry, enEntry, bnEntry] = await Promise.all([
+        getCachedContent<HadithSectionPayload>(`hadith:full:${c.slugs[0]}`),
+        getCachedContent<HadithSectionPayload>(`hadith:full:${c.slugs[1]}`),
+        getCachedContent<HadithSectionPayload>(`hadith:full:${c.slugs[2]}`),
+      ]);
+      const ar = arEntry?.data ?? null;
+      const en = enEntry?.data ?? null;
+      const bn = bnEntry?.data ?? null;
+      if (ar || en) {
+        const merged = mergeHadithEditions(ar, en, bn).filter(
+          (h) => (h.englishText || h.arabicText) && (h.englishText || '').length <= 680
+        );
+        if (merged.length > 0) {
+          cachedPools.push({ id: c.id, title: c.title, items: merged });
+        }
+      }
+    }
+
+    if (cachedPools.length > 0) {
+      const pool = cachedPools[safeSeed % cachedPools.length];
+      const picked = pool.items[(safeSeed * 7 + Math.floor(safeSeed / cachedPools.length)) % pool.items.length];
+      return {
+        collectionId: pool.id,
+        collectionTitle: pool.title,
+        hadithNumber: picked.hadithnumber,
+        arabicText: picked.arabicText,
+        englishText: picked.englishText,
+        bengaliText: picked.bengaliText,
+        grade: picked.grades[0]?.grade || 'Sahih',
+      };
+    }
+
+    // Online fallback: fetch 40 Hadith Nawawi once and cache
     const [ar, en, bn] = await Promise.all([
       loadHadithFullEdition('ara-nawawi').catch(() => null),
       loadHadithFullEdition('eng-nawawi').catch(() => null),
@@ -632,7 +772,7 @@ export async function loadDailyHadith(daySeed: number): Promise<{
     ]);
     const merged = mergeHadithEditions(ar, en, bn).filter((h) => h.englishText || h.arabicText);
     if (merged.length > 0) {
-      const picked = merged[Math.abs(daySeed) % merged.length];
+      const picked = merged[safeSeed % merged.length];
       return {
         collectionId: 'nawawi',
         collectionTitle: '40 Hadith Nawawi',
@@ -647,18 +787,7 @@ export async function loadDailyHadith(daySeed: number): Promise<{
     // Graceful offline fallback below
   }
 
-  return {
-    collectionId: 'bukhari',
-    collectionTitle: 'Sahih al-Bukhari',
-    hadithNumber: 1,
-    arabicText:
-      'إِنَّمَا الأَعْمَالُ بِالنِّيَّاتِ، وَإِنَّمَا لِكُلِّ امْرِئٍ مَا نَوَى',
-    englishText:
-      'Actions are judged by intentions, and every person shall receive according to what they intended.',
-    bengaliText:
-      'নিশ্চয়ই সমস্ত কাজ নিয়তের ওপর নির্ভরশীল, আর প্রত্যেক ব্যক্তি তাই পাবে যা সে নিয়ত করবে।',
-    grade: 'Sahih',
-  };
+  return CURATED_OFFLINE_HADITHS[safeSeed % CURATED_OFFLINE_HADITHS.length];
 }
 
 export function getGradingTone(grade: string): { bg: string; fg: string } {

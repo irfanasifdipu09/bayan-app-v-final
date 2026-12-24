@@ -4,6 +4,7 @@ import type {
   AppSettings,
   AppSurahData,
   AppUpdateInfo,
+  BookmarkFolder,
   BookmarkItem,
   LastReadState,
   PersonalNote,
@@ -14,6 +15,7 @@ import type {
   RegistryPayload,
   SeerahEvent,
   SeerahIndexPayload,
+  SeerahProgressState,
   SeerahTimelinePayload,
   SurahIndexPayload,
   TranslationMode,
@@ -58,7 +60,15 @@ import { SavedView } from './components/SavedView';
 import { SettingsView } from './components/SettingsView';
 import { OfflineIndicator } from './components/OfflineIndicator';
 import { DisplayPopover } from './components/DisplayPopover';
-import { BayanLogo } from './components/BayanLogo';
+
+import { BookmarkFolderSheet, BookmarkPickerTarget } from './components/BookmarkFolderSheet';
+import {
+  createNewFolderObject,
+  DEFAULT_BOOKMARK_FOLDERS,
+  getBookmarkFolderIds,
+  normalizeBookmarkFolders,
+  normalizeBookmarksWithFolders,
+} from './utils/bookmarkStore';
 
 import { DEFAULT_PROXY_PASSCODE, DEFAULT_PROXY_URL } from './config/dataConfig';
 
@@ -110,10 +120,17 @@ function StudyApp() {
 
   // Store 1: user_state (never wiped on content updates)
   const [settings, setSettings] = useState<AppSettings>(() => getInitialSettings());
+  const [bookmarkFolders, setBookmarkFolders] = useState<BookmarkFolder[]>(DEFAULT_BOOKMARK_FOLDERS);
   const [bookmarks, setBookmarks] = useState<BookmarkItem[]>([]);
   const [notes, setNotes] = useState<PersonalNote[]>([]);
   const [streak, setStreak] = useState<ReadingStreak>(INITIAL_STREAK);
   const [lastRead, setLastRead] = useState<LastReadState>(INITIAL_LAST_READ);
+  const [seerahProgress, setSeerahProgress] = useState<SeerahProgressState>({
+    completed_episodes: [],
+    completed_events: [],
+    updated_at: new Date().toISOString(),
+  });
+  const [pickerTarget, setPickerTarget] = useState<BookmarkPickerTarget | null>(null);
 
   // Active reading position
   const [surahNumber, setSurahNumber] = useState<number>(108);
@@ -166,14 +183,23 @@ function StudyApp() {
     let active = true;
     async function hydrate() {
       const persistedSource = readPersistedSourceConfig();
-      const [savedSettings, savedBookmarks, savedNotes, savedStreak, savedLastRead] =
-        await Promise.all([
-          getUserState<AppSettings>('settings'),
-          getUserState<BookmarkItem[]>('bookmarks'),
-          getUserState<PersonalNote[]>('notes'),
-          getUserState<ReadingStreak>('streak'),
-          getUserState<LastReadState>('last_read'),
-        ]);
+      const [
+        savedSettings,
+        savedFolders,
+        savedBookmarks,
+        savedNotes,
+        savedStreak,
+        savedLastRead,
+        savedSeerahProgress,
+      ] = await Promise.all([
+        getUserState<AppSettings>('settings'),
+        getUserState<BookmarkFolder[]>('bookmark_folders'),
+        getUserState<BookmarkItem[]>('bookmarks'),
+        getUserState<PersonalNote[]>('notes'),
+        getUserState<ReadingStreak>('streak'),
+        getUserState<LastReadState>('last_read'),
+        getUserState<SeerahProgressState>('seerah_progress'),
+      ]);
 
       if (!active) return;
 
@@ -207,19 +233,37 @@ function StudyApp() {
       setUserState('settings', mergedSettings).catch(() => {});
       setSettings(mergedSettings);
 
+      // Hydrate & seed Bookmark Folders
+      let rawFolders: unknown = savedFolders;
+      if (!Array.isArray(rawFolders) || rawFolders.length === 0) {
+        try {
+          const lsFolders = localStorage.getItem('qs_user_bookmark_folders');
+          if (lsFolders) rawFolders = JSON.parse(lsFolders);
+        } catch {
+          // ignore
+        }
+      }
+      const resolvedFolders = normalizeBookmarkFolders(rawFolders);
+      setBookmarkFolders(resolvedFolders);
+      setUserState('bookmark_folders', resolvedFolders).catch(() => {});
+
+      let rawBookmarks: BookmarkItem[] = [];
       if (Array.isArray(savedBookmarks)) {
-        setBookmarks(savedBookmarks);
+        rawBookmarks = savedBookmarks;
       } else {
         try {
           const raw = localStorage.getItem('qs_user_bookmarks');
           if (raw) {
             const parsed = JSON.parse(raw);
-            if (Array.isArray(parsed)) setBookmarks(parsed);
+            if (Array.isArray(parsed)) rawBookmarks = parsed;
           }
         } catch {
           // ignore
         }
       }
+      const normalizedBookmarks = normalizeBookmarksWithFolders(rawBookmarks, resolvedFolders);
+      setBookmarks(normalizedBookmarks);
+
       if (Array.isArray(savedNotes)) {
         setNotes(savedNotes);
       } else {
@@ -228,6 +272,32 @@ function StudyApp() {
           if (raw) {
             const parsed = JSON.parse(raw);
             if (Array.isArray(parsed)) setNotes(parsed);
+          }
+        } catch {
+          // ignore
+        }
+      }
+
+      if (
+        savedSeerahProgress &&
+        Array.isArray(savedSeerahProgress.completed_episodes) &&
+        Array.isArray(savedSeerahProgress.completed_events)
+      ) {
+        setSeerahProgress(savedSeerahProgress);
+      } else {
+        try {
+          const rawProg = localStorage.getItem('qs_user_seerah_progress');
+          if (rawProg) {
+            const parsed = JSON.parse(rawProg) as Partial<SeerahProgressState>;
+            setSeerahProgress({
+              completed_episodes: Array.isArray(parsed.completed_episodes)
+                ? parsed.completed_episodes
+                : [],
+              completed_events: Array.isArray(parsed.completed_events)
+                ? parsed.completed_events
+                : [],
+              updated_at: parsed.updated_at || new Date().toISOString(),
+            });
           }
         } catch {
           // ignore
@@ -689,7 +759,136 @@ function StudyApp() {
     }
   }, []);
 
-  const handleToggleVerseBookmark = useCallback(
+  const persistBookmarkFolders = useCallback((next: BookmarkFolder[]) => {
+    setBookmarkFolders(next);
+    setUserState('bookmark_folders', next).catch(() => {});
+    try {
+      localStorage.setItem('qs_user_bookmark_folders', JSON.stringify(next));
+    } catch {
+      // ignore quota
+    }
+  }, []);
+
+  const handleToggleSeerahEpisodeComplete = useCallback(
+    (episodeNumber: number) => {
+      const key = String(episodeNumber);
+      setSeerahProgress((prev) => {
+        const exists = prev.completed_episodes.includes(key);
+        const completed_episodes = exists
+          ? prev.completed_episodes.filter((x) => x !== key)
+          : [...prev.completed_episodes, key];
+        const next: SeerahProgressState = {
+          ...prev,
+          completed_episodes,
+          updated_at: new Date().toISOString(),
+        };
+        setUserState('seerah_progress', next).catch(() => {});
+        try {
+          localStorage.setItem('qs_user_seerah_progress', JSON.stringify(next));
+        } catch {
+          // ignore
+        }
+        return next;
+      });
+    },
+    []
+  );
+
+  const handleToggleSeerahEventComplete = useCallback((eventId: string) => {
+    setSeerahProgress((prev) => {
+      const exists = prev.completed_events.includes(eventId);
+      const completed_events = exists
+        ? prev.completed_events.filter((x) => x !== eventId)
+        : [...prev.completed_events, eventId];
+      const next: SeerahProgressState = {
+        ...prev,
+        completed_events,
+        updated_at: new Date().toISOString(),
+      };
+      setUserState('seerah_progress', next).catch(() => {});
+      try {
+        localStorage.setItem('qs_user_seerah_progress', JSON.stringify(next));
+      } catch {
+        // ignore
+      }
+      return next;
+    });
+  }, []);
+
+  const handleCreateFolder = useCallback(
+    (name: string, color: string, icon: BookmarkFolder['icon']): BookmarkFolder => {
+      const created = createNewFolderObject(name, color, icon);
+      persistBookmarkFolders([...bookmarkFolders, created]);
+      return created;
+    },
+    [bookmarkFolders, persistBookmarkFolders]
+  );
+
+  const handleUpdateFolder = useCallback(
+    (folderId: string, patch: Partial<Pick<BookmarkFolder, 'name' | 'color' | 'icon'>>) => {
+      const next = bookmarkFolders.map((f) => (f.id === folderId ? { ...f, ...patch } : f));
+      persistBookmarkFolders(next);
+    },
+    [bookmarkFolders, persistBookmarkFolders]
+  );
+
+  const handleDeleteFolder = useCallback(
+    (folderId: string) => {
+      const remaining = bookmarkFolders.filter((f) => f.id !== folderId);
+      if (remaining.length === 0) return;
+      const fallbackId = remaining[0].id;
+      persistBookmarkFolders(remaining);
+      const updatedBookmarks = bookmarks.map((bm) => {
+        const fids = getBookmarkFolderIds(bm).filter((id) => id !== folderId);
+        return {
+          ...bm,
+          folder_ids: fids.length > 0 ? fids : [fallbackId],
+        };
+      });
+      persistBookmarks(updatedBookmarks);
+    },
+    [bookmarkFolders, bookmarks, persistBookmarkFolders, persistBookmarks]
+  );
+
+  const handleTogglePinLastRead = useCallback(
+    (meta: { surahNumber: number; ayahNumber: number; surahName?: string }) => {
+      setLastRead((prev) => {
+        const alreadyPinned =
+          prev.pinned?.surah_number === meta.surahNumber &&
+          prev.pinned?.ayah_number === meta.ayahNumber;
+        const next: LastReadState = {
+          ...prev,
+          pinned: alreadyPinned
+            ? null
+            : {
+                surah_number: meta.surahNumber,
+                ayah_number: meta.ayahNumber,
+                surah_name: meta.surahName,
+                pinned_at: new Date().toISOString(),
+              },
+          updated_at: new Date().toISOString(),
+        };
+        setUserState('last_read', next).catch(() => {});
+        return next;
+      });
+    },
+    []
+  );
+
+  const handleUnpinLastRead = useCallback(() => {
+    setLastRead((prev) => {
+      if (!prev.pinned) return prev;
+      const next: LastReadState = {
+        ...prev,
+        pinned: null,
+        updated_at: new Date().toISOString(),
+      };
+      setUserState('last_read', next).catch(() => {});
+      return next;
+    });
+  }, []);
+
+  const handleOpenVerseBookmarkPicker = useCallback(
     (verseKeyOverride?: string) => {
       if (!currentSurah) return;
       const verseList = Array.isArray(currentSurah.verses) ? currentSurah.verses : [];
@@ -698,44 +897,103 @@ function StudyApp() {
         verseList.find((v) => v.verse_key === targetKey) ||
         verseList.find((v) => v.ayah_number === ayahNumber);
       if (!verse) return;
-      const id = `verse:${verse.verse_key}`;
-      const exists = bookmarks.some((b) => b.id === id);
-      const next = exists
-        ? bookmarks.filter((b) => b.id !== id)
-        : [
-            {
-              id,
-              kind: 'verse' as const,
-              ref_id: verse.verse_key,
-              title: `${currentSurah.name_en} (${verse.verse_key})`,
-              subtitle: verse.translation_en,
-              created_at: new Date().toISOString(),
-            },
-            ...bookmarks,
-          ];
-      persistBookmarks(next);
+      const displayTitle = `${currentSurah.name_en} · ${verse.verse_key}`;
+      setPickerTarget({
+        kind: 'verse',
+        refId: verse.verse_key,
+        title: displayTitle,
+        subtitle: verse.translation_en || verse.translation_bn || '',
+        verseMeta: {
+          surahNumber: currentSurah.surah_number,
+          ayahNumber: verse.ayah_number,
+          surahName: currentSurah.name_en,
+        },
+      });
     },
-    [currentSurah, ayahNumber, bookmarks, persistBookmarks]
+    [currentSurah, ayahNumber]
   );
 
-  const handleToggleEventBookmark = useCallback(
-    (event: SeerahEvent) => {
-      const id = `event:${event.event_id}`;
-      const exists = bookmarks.some((b) => b.id === id);
-      const next = exists
-        ? bookmarks.filter((b) => b.id !== id)
-        : [
+  const handleOpenEventBookmarkPicker = useCallback((event: SeerahEvent) => {
+    setPickerTarget({
+      kind: 'event',
+      refId: event.event_id,
+      title: event.title,
+      subtitle: `${event.date_hijri_approx || ''} ${event.era_label ? `· ${event.era_label}` : ''}`.trim(),
+    });
+  }, []);
+
+  const handleSaveBookmarkFromPicker = useCallback(
+    ({
+      target,
+      folderIds,
+      tags,
+      noteText,
+    }: {
+      target: BookmarkPickerTarget;
+      folderIds: string[];
+      tags: string[];
+      noteText: string;
+    }) => {
+      const id = `${target.kind}:${target.refId}`;
+      const existing = bookmarks.find((b) => b.id === id);
+      const nextBookmark: BookmarkItem = existing
+        ? {
+            ...existing,
+            folder_ids: folderIds,
+            tags,
+          }
+        : {
+            id,
+            kind: target.kind,
+            ref_id: target.refId,
+            title: target.title,
+            subtitle: target.subtitle,
+            created_at: new Date().toISOString(),
+            folder_ids: folderIds,
+            tags,
+          };
+
+      const nextBookmarks = existing
+        ? bookmarks.map((b) => (b.id === id ? nextBookmark : b))
+        : [nextBookmark, ...bookmarks];
+      persistBookmarks(nextBookmarks);
+
+      const trimmedNote = noteText.trim();
+      const restNotes = notes.filter((n) => n.id !== id);
+      const nextNotes = trimmedNote
+        ? [
             {
               id,
-              kind: 'event' as const,
-              ref_id: event.event_id,
-              title: event.title,
-              subtitle: `${event.date_hijri_approx} · ${event.era_label}`,
-              created_at: new Date().toISOString(),
+              kind: target.kind,
+              ref_id: target.refId,
+              content: trimmedNote,
+              updated_at: new Date().toISOString(),
             },
-            ...bookmarks,
-          ];
+            ...restNotes,
+          ]
+        : restNotes;
+      persistNotes(nextNotes);
+    },
+    [bookmarks, notes, persistBookmarks, persistNotes]
+  );
+
+  const handleBulkMoveBookmarks = useCallback(
+    (bookmarkIds: string[], targetFolderIds: string[]) => {
+      if (bookmarkIds.length === 0 || targetFolderIds.length === 0) return;
+      const targetSet = new Set(bookmarkIds);
+      const next = bookmarks.map((bm) =>
+        targetSet.has(bm.id) ? { ...bm, folder_ids: [...targetFolderIds] } : bm
+      );
       persistBookmarks(next);
+    },
+    [bookmarks, persistBookmarks]
+  );
+
+  const handleBulkRemoveBookmarks = useCallback(
+    (bookmarkIds: string[]) => {
+      if (bookmarkIds.length === 0) return;
+      const targetSet = new Set(bookmarkIds);
+      persistBookmarks(bookmarks.filter((bm) => !targetSet.has(bm.id)));
     },
     [bookmarks, persistBookmarks]
   );
@@ -853,26 +1111,16 @@ function StudyApp() {
     window.scrollTo({ top: 0, behavior: 'auto' });
   }, []);
 
-  const handleToggleHadithBookmark = useCallback(
+  const handleOpenHadithBookmarkPicker = useCallback(
     (payload: { refId: string; title: string; subtitle: string }) => {
-      const id = `hadith:${payload.refId}`;
-      const exists = bookmarks.some((b) => b.id === id);
-      const next = exists
-        ? bookmarks.filter((b) => b.id !== id)
-        : [
-            {
-              id,
-              kind: 'hadith' as const,
-              ref_id: payload.refId,
-              title: payload.title,
-              subtitle: payload.subtitle,
-              created_at: new Date().toISOString(),
-            },
-            ...bookmarks,
-          ];
-      persistBookmarks(next);
+      setPickerTarget({
+        kind: 'hadith',
+        refId: payload.refId,
+        title: payload.title,
+        subtitle: payload.subtitle,
+      });
     },
-    [bookmarks, persistBookmarks]
+    []
   );
 
   const handleSaveHadithNote = useCallback(
@@ -898,8 +1146,21 @@ function StudyApp() {
   );
 
   const handleImportBackup = useCallback(async (snapshot: UserStateSnapshot) => {
-    setBookmarks(snapshot.bookmarks || []);
+    const importedFolders = normalizeBookmarkFolders(snapshot.bookmark_folders);
+    const importedBookmarks = normalizeBookmarksWithFolders(
+      snapshot.bookmarks || [],
+      importedFolders
+    );
+    const importedSeerahProg: SeerahProgressState = snapshot.seerah_progress || {
+      completed_episodes: [],
+      completed_events: [],
+      updated_at: new Date().toISOString(),
+    };
+
+    setBookmarkFolders(importedFolders);
+    setBookmarks(importedBookmarks);
     setNotes(snapshot.notes || []);
+    setSeerahProgress(importedSeerahProg);
     if (snapshot.streak) setStreak(snapshot.streak);
     if (snapshot.last_read) {
       setLastRead(snapshot.last_read);
@@ -914,13 +1175,57 @@ function StudyApp() {
     setSettings(mergedSettings);
 
     await Promise.all([
-      setUserState('bookmarks', snapshot.bookmarks || []),
+      setUserState('bookmark_folders', importedFolders),
+      setUserState('bookmarks', importedBookmarks),
       setUserState('notes', snapshot.notes || []),
+      setUserState('seerah_progress', importedSeerahProg),
       setUserState('streak', snapshot.streak || INITIAL_STREAK),
       setUserState('last_read', snapshot.last_read || INITIAL_LAST_READ),
       setUserState('settings', mergedSettings),
     ]);
   }, []);
+
+  const folderColorMap = useMemo(() => {
+    const m = new Map<string, string>();
+    for (const f of bookmarkFolders) m.set(f.id, f.color);
+    return m;
+  }, [bookmarkFolders]);
+
+  const folderColorsByVerseKey = useMemo(() => {
+    const map = new Map<string, string[]>();
+    for (const bm of bookmarks) {
+      if (bm.kind !== 'verse') continue;
+      const colors = getBookmarkFolderIds(bm)
+        .map((fid) => folderColorMap.get(fid))
+        .filter((c): c is string => Boolean(c));
+      if (colors.length > 0) map.set(bm.ref_id, colors);
+    }
+    return map;
+  }, [bookmarks, folderColorMap]);
+
+  const folderColorsByEventId = useMemo(() => {
+    const map = new Map<string, string[]>();
+    for (const bm of bookmarks) {
+      if (bm.kind !== 'event') continue;
+      const colors = getBookmarkFolderIds(bm)
+        .map((fid) => folderColorMap.get(fid))
+        .filter((c): c is string => Boolean(c));
+      if (colors.length > 0) map.set(bm.ref_id, colors);
+    }
+    return map;
+  }, [bookmarks, folderColorMap]);
+
+  const folderColorsByHadithRefId = useMemo(() => {
+    const map = new Map<string, string[]>();
+    for (const bm of bookmarks) {
+      if (bm.kind !== 'hadith') continue;
+      const colors = getBookmarkFolderIds(bm)
+        .map((fid) => folderColorMap.get(fid))
+        .filter((c): c is string => Boolean(c));
+      if (colors.length > 0) map.set(bm.ref_id, colors);
+    }
+    return map;
+  }, [bookmarks, folderColorMap]);
 
   const currentVerseKey = `${surahNumber}:${ayahNumber}`;
   const isCurrentVerseBookmarked = useMemo(
@@ -971,12 +1276,14 @@ function StudyApp() {
       version: 1,
       exported_at: new Date().toISOString(),
       bookmarks,
+      bookmark_folders: bookmarkFolders,
       notes,
       last_read: lastRead,
       streak,
+      seerah_progress: seerahProgress,
       settings,
     }),
-    [bookmarks, notes, lastRead, streak, settings]
+    [bookmarks, bookmarkFolders, notes, lastRead, streak, seerahProgress, settings]
   );
 
   const navItems: { id: ActiveView; label: string; icon: typeof BookOpen }[] = [
@@ -1014,7 +1321,7 @@ function StudyApp() {
           borderColor: 'var(--border-hairline)',
         }}
       >
-        <div className="max-w-6xl mx-auto h-14 px-4 sm:px-6 flex items-center justify-between gap-3 lg:gap-6">
+        <div className="max-w-6xl mx-auto h-14 px-3 sm:px-6 flex items-center justify-between gap-2 md:gap-4 lg:gap-6">
           {/* Zone 1: Bayan Logo + Wordmark */}
           <button
             type="button"
@@ -1025,7 +1332,11 @@ function StudyApp() {
             className="inline-flex items-center gap-2 whitespace-nowrap shrink-0 cursor-pointer"
             style={{ color: 'var(--text-primary)' }}
           >
-            <BayanLogo className="w-7 h-7 shrink-0" />
+            <img
+              src="./bayan-logo.png"
+              alt="Bayan"
+              className="w-9 h-9 rounded-xl object-cover shadow-sm border border-emerald-950/20 ring-1 ring-amber-500/30 shrink-0"
+            />
             <span className="flex items-baseline gap-2">
               <span className="font-editorial text-xl font-semibold tracking-tight leading-none">
                 Bayan
@@ -1040,7 +1351,7 @@ function StudyApp() {
           </button>
 
           {/* Zone 2: 5 concise single-line text nav links (Desktop & Tablet) */}
-          <nav className="hidden md:flex items-center gap-4 lg:gap-6" aria-label="Primary navigation">
+          <nav className="hidden md:flex items-center gap-3.5 lg:gap-6" aria-label="Primary navigation">
             {navItems.map((item) => {
               const active = view === item.id;
               return (
@@ -1214,7 +1525,9 @@ function StudyApp() {
                 isBookmarked={isCurrentVerseBookmarked}
                 note={currentVerseNote}
                 bookmarksByVerseKey={bookmarksByVerseKey}
+                folderColorsByVerseKey={folderColorsByVerseKey}
                 notesByVerseKey={notesByVerseKey}
+                pinnedLastRead={lastRead.pinned}
                 returnToSeerah={returnToSeerah}
                 onReturnToSeerah={handleReturnToSeerah}
                 onUpdateSettings={handleUpdateSettings}
@@ -1224,7 +1537,8 @@ function StudyApp() {
                 onChangeTranslationMode={(mode: TranslationMode) =>
                   handleUpdateSettings({ translation_mode: mode })
                 }
-                onToggleBookmark={handleToggleVerseBookmark}
+                onToggleBookmark={handleOpenVerseBookmarkPicker}
+                onTogglePinLastRead={handleTogglePinLastRead}
                 onSaveNote={handleSaveVerseNote}
                 onJumpToSeerahEvent={handleJumpToSeerahFromAyah}
               />
@@ -1260,41 +1574,38 @@ function StudyApp() {
         )}
 
         {view === 'seerah' && (
-          seerahTimelineLoading && seerahTimelineNs !== getCacheNamespace(settings) ? (
-            <div className="py-32 flex flex-col items-center justify-center gap-3">
-              <Loader2 className="w-5 h-5 animate-spin" style={{ color: 'var(--accent)' }} />
-              <p className="text-sm" style={{ color: 'var(--text-muted)' }}>
-                Loading Seerah timeline…
-              </p>
-            </div>
-          ) : (
-            <SeerahTimeline
-              index={seerahIndex}
-              timeline={seerahTimeline}
-              settings={settings}
-              dataVersion={dataVersion}
-              activeEventId={activeSeerahEventId}
-              focusedEventId={focusedEventId}
-              returnToAyah={returnToAyah}
-              bookmarkedEventIds={bookmarkedEventIds}
-              notesByEventId={notesByEventId}
-              error={seerahTimelineError}
-              onRetry={handleRetrySeerahTimeline}
-              onClearFocusedEvent={handleClearFocusedEvent}
-              onReturnToAyah={handleReturnToAyah}
-              onSelectEvent={handleSelectSeerahEvent}
-              onChangeSeerahLang={(lang) => handleUpdateSettings({ seerah_lang: lang })}
-              onToggleBookmark={handleToggleEventBookmark}
-              onSaveNote={handleSaveEventNote}
-              onJumpToVerse={handleJumpToVerseFromSeerah}
-            />
-          )
+          <SeerahTimeline
+            index={seerahIndex}
+            timeline={seerahTimeline}
+            settings={settings}
+            dataVersion={dataVersion}
+            activeEventId={activeSeerahEventId}
+            focusedEventId={focusedEventId}
+            returnToAyah={returnToAyah}
+            bookmarkedEventIds={bookmarkedEventIds}
+            bookmarkFolderColorsByEventId={folderColorsByEventId}
+            notesByEventId={notesByEventId}
+            seerahProgress={seerahProgress}
+            loading={seerahTimelineLoading && seerahTimelineNs !== getCacheNamespace(settings)}
+            error={seerahTimelineError}
+            onRetry={handleRetrySeerahTimeline}
+            onClearFocusedEvent={handleClearFocusedEvent}
+            onReturnToAyah={handleReturnToAyah}
+            onSelectEvent={handleSelectSeerahEvent}
+            onChangeSeerahLang={(lang) => handleUpdateSettings({ seerah_lang: lang })}
+            onToggleBookmark={handleOpenEventBookmarkPicker}
+            onSaveNote={handleSaveEventNote}
+            onToggleEpisodeComplete={handleToggleSeerahEpisodeComplete}
+            onToggleEventComplete={handleToggleSeerahEventComplete}
+            onJumpToVerse={handleJumpToVerseFromSeerah}
+          />
         )}
 
         {view === 'hadith' && (
           <HadithView
             settings={settings}
             bookmarkedIds={bookmarkedHadithIds}
+            folderColorsByRefId={folderColorsByHadithRefId}
             notesByRefId={notesByHadithRefId}
             initialCollectionId={hadithTarget?.collectionId}
             initialSectionNo={hadithTarget?.sectionNo}
@@ -1302,7 +1613,7 @@ function StudyApp() {
             onUpdateLanguages={(next: ReadingLanguageSet) =>
               handleUpdateSettings({ hadith_languages: next })
             }
-            onToggleBookmark={handleToggleHadithBookmark}
+            onToggleBookmark={handleOpenHadithBookmarkPicker}
             onSaveNote={handleSaveHadithNote}
           />
         )}
@@ -1310,16 +1621,23 @@ function StudyApp() {
         {view === 'saved' && (
           <SavedView
             bookmarks={bookmarks}
+            folders={bookmarkFolders}
             notes={notes}
-            streak={streak}
             lastRead={lastRead}
-            onJumpToVerse={handleJumpToVerse}
-            onJumpToEvent={handleJumpToSeerahEvent}
-            onJumpToHadith={(collectionId, sectionNo) =>
-              handleOpenHadith(collectionId, sectionNo)
+            onOpenVerse={(num, ayah, mode) =>
+              handleOpenQuranFromHome(num, ayah, mode || settings.quran_read_mode || 'flow')
             }
+            onOpenEvent={handleJumpToSeerahEvent}
+            onOpenHadith={(collectionId) => handleOpenHadith(collectionId)}
+            onOpenBookmarkPicker={setPickerTarget}
             onRemoveBookmark={handleRemoveBookmark}
-            onDeleteNote={handleDeleteNote}
+            onRemoveNote={handleDeleteNote}
+            onUnpinLastRead={handleUnpinLastRead}
+            onCreateFolder={handleCreateFolder}
+            onUpdateFolder={handleUpdateFolder}
+            onDeleteFolder={handleDeleteFolder}
+            onBulkMoveBookmarks={handleBulkMoveBookmarks}
+            onBulkRemoveBookmarks={handleBulkRemoveBookmarks}
           />
         )}
 
@@ -1395,6 +1713,29 @@ function StudyApp() {
 
       {/* Quiet Offline Connectivity Indicator */}
       <OfflineIndicator />
+
+      {/* Advanced Multi-Folder Bookmark Picker Sheet */}
+      <BookmarkFolderSheet
+        open={Boolean(pickerTarget)}
+        target={pickerTarget}
+        folders={bookmarkFolders}
+        existingBookmark={
+          pickerTarget
+            ? bookmarks.find((b) => b.id === `${pickerTarget.kind}:${pickerTarget.refId}`) || null
+            : null
+        }
+        existingNote={
+          pickerTarget
+            ? notes.find((n) => n.id === `${pickerTarget.kind}:${pickerTarget.refId}`) || null
+            : null
+        }
+        pinnedLastRead={lastRead.pinned}
+        onClose={() => setPickerTarget(null)}
+        onSave={handleSaveBookmarkFromPicker}
+        onRemoveBookmark={handleRemoveBookmark}
+        onCreateFolder={handleCreateFolder}
+        onTogglePinLastRead={handleTogglePinLastRead}
+      />
 
       {/* Subtle Silent Delta Update Toast */}
       {updateToast && (

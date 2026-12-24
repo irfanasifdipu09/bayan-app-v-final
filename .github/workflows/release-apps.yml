@@ -78,6 +78,14 @@ jobs:
             sed -i 's/compileSdkVersion = .*/compileSdkVersion = 36/' android/variables.gradle
             sed -i 's/targetSdkVersion = .*/targetSdkVersion = 36/' android/variables.gradle
           fi
+          for res in "mdpi:48x48" "hdpi:72x72" "xhdpi:96x96" "xxhdpi:144x144" "xxxhdpi:192x192"; do
+            dir="android/app/src/main/res/mipmap-${res%%:*}"
+            size="${res#*:}"
+            mkdir -p "$dir"
+            convert public/bayan-logo.png -resize "$size" "$dir/ic_launcher.png"
+            convert public/bayan-logo.png -resize "$size" "$dir/ic_launcher_round.png"
+            convert public/bayan-logo.png -resize "$size" "$dir/ic_launcher_foreground.png"
+          done
 
       - name: Build Android APK
         run: |
@@ -127,6 +135,8 @@ jobs:
             npx tauri init --ci -A "Bayan" -W "Bayan - Al-Quran & Seerah" -D "../dist" -P "http://localhost:5173" --before-dev-command "" --before-build-command ""
             node -e "const fs=require('fs'); const p='src-tauri/tauri.conf.json'; const c=JSON.parse(fs.readFileSync(p,'utf8')); c.identifier='com.irfan.bayan'; fs.writeFileSync(p,JSON.stringify(c,null,2));"
           }
+          npx @tauri-apps/cli@^2 icon public/bayan-logo.png
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           npx tauri build --bundles nsis,msi
           New-Item -ItemType Directory -Force -Path release-out | Out-Null
           Get-ChildItem -Path "src-tauri/target/release/bundle" -Recurse -Include *.exe,*.msi | Copy-Item -Destination release-out/

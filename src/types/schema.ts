@@ -29,6 +29,8 @@ export interface WordMorphology {
   transliteration: string;
   gloss_en: string;
   meaning_en?: string;
+  gloss_bn?: string;
+  meaning_bn?: string;
   root_ar?: string | null;
   root?: string | null;
   morphology: string;
@@ -280,6 +282,15 @@ export interface GitHubReleaseInfo {
   kind: 'data' | 'app' | 'other';
 }
 
+export interface BookmarkFolder {
+  id: string;
+  name: string;
+  color: string;
+  icon: 'star' | 'book' | 'sparkles' | 'compass' | 'heart' | 'folder' | 'flag' | 'scroll';
+  is_default?: boolean;
+  created_at: string;
+}
+
 export interface BookmarkItem {
   id: string; // "verse:108:1" | "event:ev_001" | "hadith:bukhari:1:1"
   kind: 'verse' | 'event' | 'hadith';
@@ -287,6 +298,8 @@ export interface BookmarkItem {
   title: string;
   subtitle: string;
   created_at: string;
+  folder_ids?: string[];
+  tags?: string[];
 }
 
 export interface PersonalNote {
@@ -434,6 +447,14 @@ export interface HadithMergedItem {
   inBookNumber?: number;
 }
 
+export interface PinnedLastRead {
+  surah_number: number;
+  ayah_number: number;
+  surah_name?: string;
+  note?: string;
+  pinned_at: string;
+}
+
 export interface LastReadState {
   surah_number: number;
   ayah_number: number;
@@ -441,6 +462,13 @@ export interface LastReadState {
   last_seerah_event_id?: string;
   last_seerah_event_title?: string;
   reading_positions?: Record<string, number>;
+  pinned?: PinnedLastRead | null;
+}
+
+export interface SeerahProgressState {
+  completed_episodes: string[];
+  completed_events: string[];
+  updated_at: string;
 }
 
 export interface AppSettings {
@@ -487,9 +515,11 @@ export interface UserStateSnapshot {
   version: 1;
   exported_at: string;
   bookmarks: BookmarkItem[];
+  bookmark_folders?: BookmarkFolder[];
   notes: PersonalNote[];
   last_read: LastReadState;
   streak: ReadingStreak;
+  seerah_progress?: SeerahProgressState;
   settings: AppSettings;
 }
 

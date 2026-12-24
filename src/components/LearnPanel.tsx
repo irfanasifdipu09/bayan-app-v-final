@@ -14,6 +14,7 @@ import {
   Loader2,
   Pause,
   PenLine,
+  Pin,
   Play,
   ScrollText,
   Share2,
@@ -41,6 +42,12 @@ import {
   resolveDigestForAyah,
 } from '../utils/study';
 import { buildFlagIssueUrl } from '../services/dataSource';
+import {
+  getCachedSurahBengaliMap,
+  loadSurahBengaliMeanings,
+  lookupWordBengaliMeaning,
+  type SurahBengaliWordMap,
+} from '../services/wordMeaningService';
 import { SourceBadges } from './SourceBadge';
 import { FloatingRightRail } from './FloatingRightRail';
 import { WordPopover } from './WordPopover';
@@ -57,6 +64,8 @@ interface LearnPanelProps {
   dataVersion: string;
   arabicFontClass: string;
   isBookmarked: boolean;
+  folderColors?: string[];
+  isPinned?: boolean;
   note?: PersonalNote;
   asbabRawEntry: RawTafsirEntry | null;
   audioPlaying: boolean;
@@ -68,6 +77,7 @@ interface LearnPanelProps {
   onToggleTransliteration?: () => void;
   onToggleAudio: () => void;
   onToggleBookmark: () => void;
+  onTogglePin?: () => void;
   onSaveNote: (content: string) => void;
   onJumpToSeerahEvent: (eventId: string) => void;
   onOpenRawTafsir: (initialSource?: SourceRef | null) => void;
@@ -83,6 +93,8 @@ export const LearnPanel: React.FC<LearnPanelProps> = ({
   dataVersion,
   arabicFontClass,
   isBookmarked,
+  folderColors,
+  isPinned,
   note,
   asbabRawEntry,
   audioPlaying,
@@ -94,6 +106,7 @@ export const LearnPanel: React.FC<LearnPanelProps> = ({
   onToggleTransliteration,
   onToggleAudio,
   onToggleBookmark,
+  onTogglePin,
   onSaveNote,
   onJumpToSeerahEvent,
   onOpenRawTafsir,
@@ -112,7 +125,11 @@ export const LearnPanel: React.FC<LearnPanelProps> = ({
 
   // Floating anchored word popover state (zero layout shift!)
   const [popoverWord, setPopoverWord] = useState<WordMorphology | null>(null);
+  const [popoverWordIndex, setPopoverWordIndex] = useState<number | undefined>(undefined);
   const [popoverAnchor, setPopoverAnchor] = useState<DOMRect | null>(null);
+  const [surahBnMap, setSurahBnMap] = useState<SurahBengaliWordMap | null>(() =>
+    getCachedSurahBengaliMap(surah.surah_number)
+  );
 
   const touchStartX = useRef<number | null>(null);
   const touchStartY = useRef<number | null>(null);
@@ -182,6 +199,7 @@ export const LearnPanel: React.FC<LearnPanelProps> = ({
   // Reset per-verse ephemeral UI when changing ayah (keep saved draft synced)
   useEffect(() => {
     setPopoverWord(null);
+    setPopoverWordIndex(undefined);
     setPopoverAnchor(null);
     setDigestScope('ayah');
     setRawInitialSource(null);
@@ -190,12 +208,28 @@ export const LearnPanel: React.FC<LearnPanelProps> = ({
     setCopiedMsg(false);
   }, [ayah.verse_key]);
 
+  // Prefetch Bengali word-by-word meanings for active Surah (cached offline permanently)
+  useEffect(() => {
+    let active = true;
+    const syncMap = getCachedSurahBengaliMap(surah.surah_number);
+    setSurahBnMap(syncMap);
+    loadSurahBengaliMeanings(surah.surah_number)
+      .then((map) => {
+        if (active && map) setSurahBnMap(map);
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, [surah.surah_number]);
+
   useEffect(() => {
     setDraftNote(note?.content || '');
   }, [ayah.verse_key, note?.content]);
 
   const selectTabAndScroll = (tab: LearnTab, source?: SourceRef | null) => {
     setPopoverWord(null);
+    setPopoverWordIndex(undefined);
     setPopoverAnchor(null);
     if (tab === 'raw') {
       setRawInitialSource(source || null);
@@ -316,13 +350,19 @@ export const LearnPanel: React.FC<LearnPanelProps> = ({
     await handleCopyShare();
   };
 
-  const handleWordClick = (w: WordMorphology, e: React.MouseEvent<HTMLButtonElement>) => {
+  const handleWordClick = (
+    w: WordMorphology,
+    wordIdx: number,
+    e: React.MouseEvent<HTMLButtonElement>
+  ) => {
     if (popoverWord?.position === w.position) {
       setPopoverWord(null);
+      setPopoverWordIndex(undefined);
       setPopoverAnchor(null);
       return;
     }
     setPopoverAnchor(e.currentTarget.getBoundingClientRect());
+    setPopoverWordIndex(wordIdx);
     setPopoverWord(w);
   };
 
@@ -678,9 +718,11 @@ export const LearnPanel: React.FC<LearnPanelProps> = ({
                           e.stopPropagation();
                           if (isSelected) {
                             setPopoverWord(null);
+                            setPopoverWordIndex(undefined);
                             setPopoverAnchor(null);
                           } else {
                             setPopoverAnchor(e.currentTarget.getBoundingClientRect());
+                            setPopoverWordIndex(idx + 1);
                             setPopoverWord(w);
                           }
                         }}
@@ -833,6 +875,17 @@ export const LearnPanel: React.FC<LearnPanelProps> = ({
             </div>
 
             <div className="relative flex items-center gap-1">
+              {folderColors && folderColors.length > 0 && (
+                <span className="inline-flex items-center gap-1 mr-0.5" aria-hidden="true">
+                  {folderColors.slice(0, 3).map((hex, idx) => (
+                    <span
+                      key={`${hex}-${idx}`}
+                      className="w-2 h-2 rounded-full"
+                      style={{ backgroundColor: hex }}
+                    />
+                  ))}
+                </span>
+              )}
               <button
                 type="button"
                 onClick={onToggleBookmark}
@@ -841,11 +894,26 @@ export const LearnPanel: React.FC<LearnPanelProps> = ({
                   color: isBookmarked ? 'var(--accent)' : 'var(--text-muted)',
                   backgroundColor: isBookmarked ? 'var(--accent-soft)' : 'transparent',
                 }}
-                aria-label={isBookmarked ? 'Remove bookmark' : 'Bookmark verse'}
-                title={isBookmarked ? 'Bookmarked' : 'Bookmark'}
+                aria-label={isBookmarked ? 'Manage bookmark folders' : 'Bookmark verse'}
+                title={isBookmarked ? 'Bookmarked (manage folders)' : 'Bookmark to folder'}
               >
                 <Bookmark className="w-4 h-4" fill={isBookmarked ? 'currentColor' : 'none'} />
               </button>
+              {onTogglePin && (
+                <button
+                  type="button"
+                  onClick={onTogglePin}
+                  className="min-h-[38px] min-w-[38px] inline-flex items-center justify-center rounded-lg transition-colors cursor-pointer"
+                  style={{
+                    color: isPinned ? 'var(--accent)' : 'var(--text-muted)',
+                    backgroundColor: isPinned ? 'var(--accent-soft)' : 'transparent',
+                  }}
+                  aria-label={isPinned ? 'Unpin Last Read' : 'Pin as Last Read'}
+                  title={isPinned ? 'Pinned as Last Read' : 'Pin as Last Read'}
+                >
+                  <Pin className="w-4 h-4" fill={isPinned ? 'currentColor' : 'none'} />
+                </button>
+              )}
               <button
                 type="button"
                 onClick={() => setNoteOpen((v) => !v)}
@@ -875,7 +943,7 @@ export const LearnPanel: React.FC<LearnPanelProps> = ({
                 </button>
                 {shareOpen && (
                   <div
-                    className="absolute right-0 bottom-11 z-40 w-64 rounded-xl border p-3.5 shadow-xl animate-fade-in space-y-2.5 text-left"
+                    className="absolute right-0 bottom-11 z-40 w-64 max-w-[calc(100vw-3rem)] rounded-xl border p-3.5 shadow-xl animate-fade-in space-y-2.5 text-left"
                     style={{
                       backgroundColor: 'var(--bg-elevated)',
                       borderColor: 'var(--border-strong)',
@@ -1218,16 +1286,23 @@ export const LearnPanel: React.FC<LearnPanelProps> = ({
                       Tap any word for English &amp; বাংলা morphology breakdown
                     </p>
                     <div dir="rtl" lang="ar" className="grid grid-cols-2 sm:grid-cols-3 gap-2">
-                      {ayah.words.map((w) => {
+                      {ayah.words.map((w, wIdx) => {
+                        const seqIndex = wIdx + 1;
                         const active = popoverWord?.position === w.position;
                         const meaning = (w.meaning_en || w.gloss_en || '').trim();
+                        const bnMeaning = (
+                          lookupWordBengaliMeaning(ayah.verse_key, w, seqIndex) ||
+                          surahBnMap?.[ayah.verse_key]?.[seqIndex] ||
+                          surahBnMap?.[ayah.verse_key]?.[w.position] ||
+                          ''
+                        ).trim();
                         const root = (w.root || w.root_ar || '').trim();
                         return (
                           <button
                             key={w.position}
                             type="button"
                             data-word-tile="true"
-                            onClick={(e) => handleWordClick(w, e)}
+                            onClick={(e) => handleWordClick(w, seqIndex, e)}
                             className="flex flex-col items-center text-center px-2.5 py-2.5 rounded-xl border transition-colors cursor-pointer"
                             style={{
                               backgroundColor: active ? 'var(--accent-soft)' : 'var(--bg-canvas)',
@@ -1256,6 +1331,16 @@ export const LearnPanel: React.FC<LearnPanelProps> = ({
                                 style={{ color: 'var(--text-primary)' }}
                               >
                                 {meaning}
+                              </span>
+                            )}
+                            {bnMeaning && (
+                              <span
+                                dir="ltr"
+                                lang="bn"
+                                className="text-[11px] font-bengali-ui font-medium mt-0.5 leading-snug"
+                                style={{ color: 'var(--accent)' }}
+                              >
+                                {bnMeaning}
                               </span>
                             )}
                             {root && (
@@ -1495,16 +1580,20 @@ export const LearnPanel: React.FC<LearnPanelProps> = ({
       {popoverWord && (
         <WordPopover
           word={popoverWord}
+          verseKey={ayah.verse_key}
+          wordIndex={popoverWordIndex}
           anchorRect={popoverAnchor}
           arabicFontClass={arabicFontClass}
           showTransliteration={showTransliteration}
           matchedSpotlight={matchedSpotlight}
           onClose={() => {
             setPopoverWord(null);
+            setPopoverWordIndex(undefined);
             setPopoverAnchor(null);
           }}
           onOpenSource={(src) => {
             setPopoverWord(null);
+            setPopoverWordIndex(undefined);
             selectTabAndScroll('raw', src);
           }}
         />

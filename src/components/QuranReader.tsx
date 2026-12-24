@@ -1,10 +1,14 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import {
   ArrowLeft,
+  Bookmark,
   BookOpen,
   ChevronDown,
+  Info,
   Loader2,
   Pause,
+  Pin,
   Play,
   Volume2,
   X,
@@ -14,6 +18,7 @@ import type {
   AppSurahData,
   AyahRecord,
   PersonalNote,
+  PinnedLastRead,
   QuranReadMode,
   RawSurahStore,
   ReadingLanguageSet,
@@ -31,6 +36,7 @@ import {
   resolveDigestForAyah,
 } from '../utils/study';
 import { loadRawTafsir, resolveRawTafsirEntriesForAyah } from '../services/dataSource';
+import { loadSurahBengaliMeanings } from '../services/wordMeaningService';
 import { OrnamentDivider } from './OrnamentDivider';
 import { SourceBadges } from './SourceBadge';
 import { RawTafsirDrawer } from './RawTafsirDrawer';
@@ -57,7 +63,9 @@ interface QuranReaderProps {
   isBookmarked: boolean;
   note?: PersonalNote;
   bookmarksByVerseKey?: Set<string>;
+  folderColorsByVerseKey?: Map<string, string[]>;
   notesByVerseKey?: Record<string, PersonalNote>;
+  pinnedLastRead?: PinnedLastRead | null;
   returnToSeerah?: ReturnToSeerahContext | null;
   onReturnToSeerah?: (ctx: ReturnToSeerahContext) => void;
   onUpdateSettings: (patch: Partial<AppSettings>) => void;
@@ -66,6 +74,11 @@ interface QuranReaderProps {
   onOpenSurahDrawer: () => void;
   onChangeTranslationMode: (mode: TranslationMode) => void;
   onToggleBookmark: (verseKeyOverride?: string) => void;
+  onTogglePinLastRead?: (meta: {
+    surahNumber: number;
+    ayahNumber: number;
+    surahName?: string;
+  }) => void;
   onSaveNote: (content: string, verseKeyOverride?: string) => void;
   onJumpToSeerahEvent: (eventId: string) => void;
 }
@@ -103,7 +116,9 @@ export const QuranReader: React.FC<QuranReaderProps> = ({
   isBookmarked,
   note,
   bookmarksByVerseKey,
+  folderColorsByVerseKey,
   notesByVerseKey,
+  pinnedLastRead,
   returnToSeerah,
   onReturnToSeerah,
   onUpdateSettings,
@@ -112,6 +127,7 @@ export const QuranReader: React.FC<QuranReaderProps> = ({
   onOpenSurahDrawer,
   onChangeTranslationMode,
   onToggleBookmark,
+  onTogglePinLastRead,
   onSaveNote,
   onJumpToSeerahEvent,
 }) => {
@@ -127,6 +143,7 @@ export const QuranReader: React.FC<QuranReaderProps> = ({
   const [readingPopover, setReadingPopover] = useState<{
     ayah: AyahRecord;
     word: WordMorphology;
+    wordIndex: number;
     anchorRect: DOMRect | null;
   } | null>(null);
 
@@ -172,14 +189,20 @@ export const QuranReader: React.FC<QuranReaderProps> = ({
     restoredForSurahRef.current = '';
   }, [surah.surah_number]);
 
-  // Close Learn modal on Escape and lock background body scroll cleanly while open
+  // Prefetch Bengali word-by-word meanings for this Surah (cached offline permanently)
   useEffect(() => {
-    if (learnModalAyahNum === null) return;
+    loadSurahBengaliMeanings(surah.surah_number).catch(() => {});
+  }, [surah.surah_number]);
+
+  // Close Learn or Overview modal on Escape and lock background body scroll cleanly while open
+  useEffect(() => {
+    if (learnModalAyahNum === null && !introOpen) return;
     const prevOverflow = document.body.style.overflow;
     document.body.style.overflow = 'hidden';
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape' && !rawOpen) {
-        setLearnModalAyahNum(null);
+        if (introOpen) setIntroOpen(false);
+        else setLearnModalAyahNum(null);
       }
     };
     window.addEventListener('keydown', onKey);
@@ -187,7 +210,7 @@ export const QuranReader: React.FC<QuranReaderProps> = ({
       document.body.style.overflow = prevOverflow;
       window.removeEventListener('keydown', onKey);
     };
-  }, [learnModalAyahNum, rawOpen]);
+  }, [learnModalAyahNum, introOpen, rawOpen]);
 
   const verses = useMemo(
     () => (Array.isArray(surah?.verses) ? surah.verses : []),
@@ -242,6 +265,55 @@ export const QuranReader: React.FC<QuranReaderProps> = ({
   );
 
   const displayAyahCount = surah.ayah_count || indexEntry?.ayah_count || verses.length;
+
+  const overviewData = useMemo(() => {
+    const rawConsensus =
+      surah.surah_intro?.revelation_type_consensus || surah.revelation_consensus_note || '';
+    const cleanedConsensus = cleanConsensusNote(rawConsensus);
+    const isRedundantConsensus =
+      !cleanedConsensus ||
+      cleanedConsensus.toLowerCase() === displayRevelationType.toLowerCase() ||
+      (cleanedConsensus.toLowerCase() === 'meccan' &&
+        displayRevelationType.toLowerCase() === 'makkan');
+
+    const introSummary = (surah.surah_intro_digest?.summary || '').trim();
+    const introHistorical = (surah.surah_intro_digest?.historical_context || '').trim();
+    const introRevNote = cleanConsensusNote(surah.surah_intro_digest?.revelation_note || '');
+    const hasDistinctRevNote =
+      Boolean(introRevNote) &&
+      introRevNote.toLowerCase() !== cleanedConsensus.toLowerCase() &&
+      introRevNote.toLowerCase() !== displayRevelationType.toLowerCase() &&
+      !(
+        introRevNote.toLowerCase() === 'meccan' &&
+        displayRevelationType.toLowerCase() === 'makkan'
+      );
+    const themes = Array.isArray(surah.surah_intro_digest?.themes)
+      ? surah.surah_intro_digest.themes
+      : [];
+    const sources = Array.isArray(surah.surah_intro_digest?.sources)
+      ? surah.surah_intro_digest.sources
+      : [];
+    const hasContent = Boolean(
+      introSummary ||
+        introHistorical ||
+        !isRedundantConsensus ||
+        hasDistinctRevNote ||
+        themes.length > 0 ||
+        sources.length > 0
+    );
+
+    return {
+      hasContent,
+      cleanedConsensus,
+      isRedundantConsensus,
+      introSummary,
+      introHistorical,
+      introRevNote,
+      hasDistinctRevNote,
+      themes,
+      sources,
+    };
+  }, [surah, displayRevelationType]);
 
   const activeAyah = useMemo(
     () => verses.find((v) => v.ayah_number === ayahNumber) || verses[0],
@@ -588,8 +660,10 @@ export const QuranReader: React.FC<QuranReaderProps> = ({
   return (
     <div
       className={`${
-        readMode === 'card' ? 'max-w-6xl' : 'max-w-3xl pl-8 sm:pl-10 md:pl-12 md:pr-8'
-      } mx-auto px-4 sm:px-6 pt-6 transition-all ${
+        readMode === 'card'
+          ? 'max-w-6xl px-4 sm:px-6 md:pr-16 xl:px-6'
+          : 'max-w-3xl pl-7 pr-4 sm:px-8 md:px-10'
+      } mx-auto pt-3 sm:pt-4 transition-all ${
         playerVisible ? 'pb-44 md:pb-32' : 'pb-28 md:pb-20'
       }`}
     >
@@ -617,11 +691,11 @@ export const QuranReader: React.FC<QuranReaderProps> = ({
 
       {/* Return to Seerah Deep-Link Pill */}
       {returnToSeerah && onReturnToSeerah && (
-        <div className="mb-5 flex justify-center sm:justify-start">
+        <div className="mb-3 flex justify-center sm:justify-start">
           <button
             type="button"
             onClick={() => onReturnToSeerah(returnToSeerah)}
-            className="inline-flex items-center gap-2 px-3.5 py-2 rounded-full border text-xs font-medium transition-opacity hover:opacity-85 cursor-pointer max-w-full"
+            className="inline-flex items-center gap-2 px-3 py-1.5 rounded-full border text-xs font-medium transition-opacity hover:opacity-85 cursor-pointer max-w-full"
             style={{
               backgroundColor: 'var(--accent-soft)',
               borderColor: 'var(--accent)',
@@ -634,201 +708,81 @@ export const QuranReader: React.FC<QuranReaderProps> = ({
         </div>
       )}
 
-      {/* Surah Editorial Header */}
-      <header className="text-center">
-        <button
-          type="button"
-          onClick={onOpenSurahDrawer}
-          className="inline-flex items-center gap-2 text-xs font-medium tracking-wide transition-opacity hover:opacity-75 cursor-pointer"
-          style={{ color: 'var(--accent)' }}
-        >
-          <BookOpen className="w-3.5 h-3.5" />
-          <span className="tabular-nums">Surah {surah.surah_number}</span>
-          <span aria-hidden="true">·</span>
-          <span>{displayRevelationType}</span>
-          <span aria-hidden="true">·</span>
-          <span className="tabular-nums">{displayAyahCount} verses</span>
-          <ChevronDown className="w-3.5 h-3.5" />
-        </button>
-
-        {displayNameAr && (
-          <h1
-            dir="rtl"
-            lang="ar"
-            className={`${arabicFontClass} text-4xl sm:text-5xl mt-3 leading-normal`}
-            style={{ color: 'var(--text-primary)' }}
-          >
-            {displayNameAr}
-          </h1>
-        )}
-        <p className="font-editorial text-xl sm:text-2xl mt-1" style={{ color: 'var(--text-primary)' }}>
-          {displayNameEn}
-          {displayNameTranslation && (
-            <>
-              {' '}
-              <span className="italic font-normal" style={{ color: 'var(--text-muted)' }}>
-                · {displayNameTranslation}
-              </span>
-            </>
-          )}
-        </p>
-
-        {/* Collapsible Surah Overview & Revelation Context (closed by default, hidden when empty) */}
-        {(() => {
-          const rawConsensus =
-            surah.surah_intro?.revelation_type_consensus ||
-            surah.revelation_consensus_note ||
-            '';
-          const cleanedConsensus = cleanConsensusNote(rawConsensus);
-          const isRedundantConsensus =
-            !cleanedConsensus ||
-            cleanedConsensus.toLowerCase() === displayRevelationType.toLowerCase() ||
-            (cleanedConsensus.toLowerCase() === 'meccan' &&
-              displayRevelationType.toLowerCase() === 'makkan');
-
-          const introSummary = (surah.surah_intro_digest?.summary || '').trim();
-          const introHistorical = (surah.surah_intro_digest?.historical_context || '').trim();
-          const introRevNote = cleanConsensusNote(surah.surah_intro_digest?.revelation_note || '');
-          const hasDistinctRevNote =
-            Boolean(introRevNote) &&
-            introRevNote.toLowerCase() !== cleanedConsensus.toLowerCase() &&
-            introRevNote.toLowerCase() !== displayRevelationType.toLowerCase() &&
-            !(
-              introRevNote.toLowerCase() === 'meccan' &&
-              displayRevelationType.toLowerCase() === 'makkan'
-            );
-          const hasThemes =
-            Array.isArray(surah.surah_intro_digest?.themes) &&
-            surah.surah_intro_digest.themes.length > 0;
-          const hasSources =
-            Array.isArray(surah.surah_intro_digest?.sources) &&
-            surah.surah_intro_digest.sources.length > 0;
-
-          if (
-            !introSummary &&
-            !introHistorical &&
-            isRedundantConsensus &&
-            !hasDistinctRevNote &&
-            !hasThemes &&
-            !hasSources
-          ) {
-            return null;
-          }
-
-          const previewText =
-            introSummary ||
-            introHistorical ||
-            (!isRedundantConsensus ? cleanedConsensus : '') ||
-            (hasDistinctRevNote ? introRevNote : '');
-
-          return (
-            <div
-              className="mt-5 max-w-2xl mx-auto text-left rounded-2xl border overflow-hidden transition-colors"
-              style={{
-                backgroundColor: 'var(--bg-elevated)',
-                borderColor: introOpen ? 'var(--border-strong)' : 'var(--border-hairline)',
-              }}
-            >
-              <button
-                type="button"
-                onClick={() => setIntroOpen((v) => !v)}
-                className="w-full px-5 py-3.5 flex items-center justify-between gap-4 text-left cursor-pointer hover:opacity-90 transition-opacity"
-                aria-expanded={introOpen}
+      {/* Compact Side-by-Side Surah Header (keeps ayahs front and center in both Learn & Reading) */}
+      <header className="flex items-center justify-between gap-3 py-0.5">
+        <div className="min-w-0 flex-1">
+          <div className="flex flex-wrap items-baseline gap-x-2.5 gap-y-0.5">
+            {displayNameAr && (
+              <h1
+                dir="rtl"
+                lang="ar"
+                className={`${arabicFontClass} text-xl sm:text-2xl leading-tight shrink-0`}
+                style={{ color: 'var(--text-primary)' }}
               >
-                <div className="min-w-0">
-                  <span
-                    className="block text-xs font-semibold tracking-tight"
-                    style={{ color: 'var(--accent)' }}
-                  >
-                    Surah Overview &amp; Revelation Context
-                  </span>
-                  {previewText && !introOpen && (
-                    <p className="mt-0.5 text-xs truncate" style={{ color: 'var(--text-muted)' }}>
-                      {previewText}
-                    </p>
-                  )}
-                </div>
-                <ChevronDown
-                  className={`w-4 h-4 shrink-0 transition-transform duration-200 ${
-                    introOpen ? 'rotate-180' : ''
-                  }`}
+                {displayNameAr}
+              </h1>
+            )}
+            <p
+              className="font-editorial text-sm sm:text-base font-medium leading-tight truncate"
+              style={{ color: 'var(--text-primary)' }}
+            >
+              {displayNameEn}
+              {displayNameTranslation && (
+                <span
+                  className="font-normal italic text-xs sm:text-sm"
                   style={{ color: 'var(--text-muted)' }}
-                />
-              </button>
-
-              {introOpen && (
-                <div
-                  className="px-5 pb-5 pt-4 border-t space-y-4 animate-fade-in"
-                  style={{ borderColor: 'var(--border-hairline)' }}
                 >
-                  {introSummary && (
-                    <p
-                      className="font-editorial text-sm sm:text-[15px] leading-[1.8]"
-                      style={{ color: 'var(--text-primary)' }}
-                    >
-                      {introSummary}
-                    </p>
-                  )}
-
-                  {!isRedundantConsensus && (
-                    <div
-                      className="rounded-xl p-3.5 border-l-2"
-                      style={{
-                        backgroundColor: 'var(--bg-surface)',
-                        borderColor: 'var(--accent)',
-                      }}
-                    >
-                      <span
-                        className="block text-[10px] font-semibold uppercase tracking-wider mb-1"
-                        style={{ color: 'var(--accent)' }}
-                      >
-                        Revelation Context
-                      </span>
-                      <p className="text-xs leading-relaxed" style={{ color: 'var(--text-secondary)' }}>
-                        {cleanedConsensus}
-                      </p>
-                    </div>
-                  )}
-
-                  {introHistorical && (
-                    <p className="text-xs leading-relaxed" style={{ color: 'var(--text-secondary)' }}>
-                      {introHistorical}
-                    </p>
-                  )}
-
-                  {hasDistinctRevNote && (
-                    <p className="text-xs italic leading-relaxed" style={{ color: 'var(--text-muted)' }}>
-                      {introRevNote}
-                    </p>
-                  )}
-
-                  {(hasThemes || hasSources) && (
-                    <div
-                      className="pt-3 border-t flex flex-wrap items-center justify-between gap-3"
-                      style={{ borderColor: 'var(--border-hairline)' }}
-                    >
-                      <span className="text-[11px]" style={{ color: 'var(--text-muted)' }}>
-                        {(surah.surah_intro_digest?.themes ?? []).join(' · ')}
-                      </span>
-                      {hasSources && (
-                        <SourceBadges
-                          sources={surah.surah_intro_digest?.sources ?? []}
-                          onOpenSource={handleOpenRawForSource}
-                        />
-                      )}
-                    </div>
-                  )}
-                </div>
+                  {' '}
+                  · {displayNameTranslation}
+                </span>
               )}
-            </div>
-          );
-        })()}
+            </p>
+          </div>
+
+          <button
+            type="button"
+            onClick={onOpenSurahDrawer}
+            className="mt-1 inline-flex items-center gap-1.5 text-[11px] font-medium tracking-wide transition-opacity hover:opacity-75 cursor-pointer max-w-full"
+            style={{ color: 'var(--accent)' }}
+            title="Switch Surah"
+          >
+            <BookOpen className="w-3 h-3 shrink-0" />
+            <span className="tabular-nums">Surah {surah.surah_number}</span>
+            <span aria-hidden="true">·</span>
+            <span>{displayRevelationType}</span>
+            <span aria-hidden="true">·</span>
+            <span className="tabular-nums">{displayAyahCount} verses</span>
+            <ChevronDown className="w-3 h-3 shrink-0" />
+          </button>
+        </div>
+
+        {overviewData.hasContent && (
+          <button
+            type="button"
+            onClick={() => setIntroOpen(true)}
+            className="shrink-0 inline-flex items-center gap-1.5 px-2.5 sm:px-3 py-1.5 sm:py-2 rounded-xl border text-xs font-medium transition-colors cursor-pointer hover:opacity-90"
+            style={{
+              backgroundColor: 'var(--bg-elevated)',
+              borderColor: 'var(--border-strong)',
+              color: 'var(--accent)',
+            }}
+            aria-haspopup="dialog"
+            aria-expanded={introOpen}
+            title="Open Surah Overview & Revelation Context"
+          >
+            <Info className="w-3.5 h-3.5 shrink-0" />
+            <span className="whitespace-nowrap">
+              <span className="sm:hidden">Overview</span>
+              <span className="hidden sm:inline">Surah Overview</span>
+            </span>
+          </button>
+        )}
       </header>
 
-      <OrnamentDivider className="my-6" />
+      <OrnamentDivider className="my-2.5" />
 
       {/* Renamed Mode Toggle: Learn (was Study Card) | Reading (was Surah Flow) */}
-      <div className="flex flex-wrap items-center justify-between gap-3 mb-5">
+      <div className="flex flex-wrap items-center justify-between gap-2.5 mb-3">
         <div
           className="inline-flex items-center gap-0.5 p-1 rounded-lg border"
           style={{
@@ -875,7 +829,7 @@ export const QuranReader: React.FC<QuranReaderProps> = ({
         <p
           dir="rtl"
           lang="ar"
-          className={`${arabicFontClass} text-center text-2xl sm:text-3xl mb-6 opacity-90`}
+          className={`${arabicFontClass} text-center text-xl sm:text-2xl mb-3 opacity-90`}
           style={{ color: 'var(--text-primary)' }}
         >
           بِسْمِ اللَّهِ الرَّحْمَٰنِ الرَّحِيمِ
@@ -933,21 +887,86 @@ export const QuranReader: React.FC<QuranReaderProps> = ({
                   }}
                 >
                   <div className="flex items-center justify-between gap-2 mb-3">
-                    <span
-                      className="text-xs font-semibold tabular-nums px-2 py-0.5 rounded-full"
-                      style={{
-                        backgroundColor: isLastSaved ? 'var(--accent-soft)' : 'var(--bg-surface)',
-                        color: isLastSaved ? 'var(--accent)' : 'var(--text-muted)',
-                      }}
-                    >
-                      {v.verse_key}
-                    </span>
-                    <span className="text-[11px] flex items-center gap-2" style={{ color: 'var(--text-muted)' }}>
+                    <div className="flex items-center gap-2">
+                      <span
+                        className="text-xs font-semibold tabular-nums px-2 py-0.5 rounded-full"
+                        style={{
+                          backgroundColor: isLastSaved ? 'var(--accent-soft)' : 'var(--bg-surface)',
+                          color: isLastSaved ? 'var(--accent)' : 'var(--text-muted)',
+                        }}
+                      >
+                        {v.verse_key}
+                      </span>
+                      {(folderColorsByVerseKey?.get(v.verse_key) || []).length > 0 && (
+                        <span className="inline-flex items-center gap-1" aria-hidden="true">
+                          {(folderColorsByVerseKey?.get(v.verse_key) || [])
+                            .slice(0, 3)
+                            .map((hex, i) => (
+                              <span
+                                key={`${hex}-${i}`}
+                                className="w-2 h-2 rounded-full"
+                                style={{ backgroundColor: hex }}
+                              />
+                            ))}
+                        </span>
+                      )}
+                    </div>
+                    <div className="text-[11px] flex items-center gap-1.5" style={{ color: 'var(--text-muted)' }}>
                       {hasLinks && (
                         <span style={{ color: 'var(--accent)' }}>Seerah-linked</span>
                       )}
+                      {onTogglePinLastRead && (() => {
+                        const isRowPinned =
+                          pinnedLastRead?.surah_number === surah.surah_number &&
+                          pinnedLastRead?.ayah_number === v.ayah_number;
+                        return (
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              onTogglePinLastRead({
+                                surahNumber: surah.surah_number,
+                                ayahNumber: v.ayah_number,
+                                surahName: displayNameEn,
+                              });
+                            }}
+                            className="p-1.5 rounded-lg transition-colors cursor-pointer hover:bg-black/5 dark:hover:bg-white/5"
+                            style={{
+                              color: isRowPinned ? 'var(--accent)' : 'var(--text-muted)',
+                              backgroundColor: isRowPinned ? 'var(--accent-soft)' : 'transparent',
+                            }}
+                            aria-label={isRowPinned ? 'Unpin Last Read' : 'Pin as Last Read'}
+                            title={isRowPinned ? 'Pinned as Last Read' : 'Pin as Last Read'}
+                          >
+                            <Pin className="w-3.5 h-3.5" fill={isRowPinned ? 'currentColor' : 'none'} />
+                          </button>
+                        );
+                      })()}
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          onToggleBookmark(v.verse_key);
+                        }}
+                        className="p-1.5 rounded-lg transition-colors cursor-pointer hover:bg-black/5 dark:hover:bg-white/5"
+                        style={{
+                          color: bookmarksByVerseKey?.has(v.verse_key)
+                            ? 'var(--accent)'
+                            : 'var(--text-muted)',
+                          backgroundColor: bookmarksByVerseKey?.has(v.verse_key)
+                            ? 'var(--accent-soft)'
+                            : 'transparent',
+                        }}
+                        aria-label="Bookmark verse to folders"
+                        title="Bookmark & organize folders"
+                      >
+                        <Bookmark
+                          className="w-3.5 h-3.5"
+                          fill={bookmarksByVerseKey?.has(v.verse_key) ? 'currentColor' : 'none'}
+                        />
+                      </button>
                       <span>Learn →</span>
-                    </span>
+                    </div>
                   </div>
 
                   {readingLanguages.ar && (
@@ -980,6 +999,7 @@ export const QuranReader: React.FC<QuranReaderProps> = ({
                                       setReadingPopover({
                                         ayah: v,
                                         word: w,
+                                        wordIndex: idx + 1,
                                         anchorRect: e.currentTarget.getBoundingClientRect(),
                                       });
                                     }
@@ -1091,6 +1111,11 @@ export const QuranReader: React.FC<QuranReaderProps> = ({
           dataVersion={dataVersion}
           arabicFontClass={arabicFontClass}
           isBookmarked={isBookmarked}
+          folderColors={folderColorsByVerseKey?.get(activeAyah.verse_key)}
+          isPinned={
+            pinnedLastRead?.surah_number === surah.surah_number &&
+            pinnedLastRead?.ayah_number === activeAyah.ayah_number
+          }
           note={note}
           asbabRawEntry={resolveAsbabFor(activeAyah)}
           audioPlaying={audioPlaying && playingVerseNum === activeAyah.ayah_number}
@@ -1103,6 +1128,16 @@ export const QuranReader: React.FC<QuranReaderProps> = ({
           }
           onToggleAudio={() => handleToggleAudioFor(activeAyah.ayah_number)}
           onToggleBookmark={() => onToggleBookmark(activeAyah.verse_key)}
+          onTogglePin={
+            onTogglePinLastRead
+              ? () =>
+                  onTogglePinLastRead({
+                    surahNumber: surah.surah_number,
+                    ayahNumber: activeAyah.ayah_number,
+                    surahName: displayNameEn,
+                  })
+              : undefined
+          }
           onSaveNote={(content) => onSaveNote(content, activeAyah.verse_key)}
           onJumpToSeerahEvent={onJumpToSeerahEvent}
           onOpenRawTafsir={handleOpenRawForSource}
@@ -1155,7 +1190,7 @@ export const QuranReader: React.FC<QuranReaderProps> = ({
           </div>
 
           {/* Scrollable Learn Body */}
-          <div className="flex-1 overflow-y-auto px-4 sm:px-6 py-6 pb-[calc(env(safe-area-inset-bottom,0px)+6rem)]">
+          <div className="flex-1 overflow-y-auto px-4 sm:px-6 md:pr-16 xl:px-6 py-5 sm:py-6 pb-[calc(env(safe-area-inset-bottom,0px)+6rem)]">
             <div className="max-w-6xl mx-auto">
               <LearnPanel
                 surah={surah}
@@ -1171,6 +1206,11 @@ export const QuranReader: React.FC<QuranReaderProps> = ({
                     : modalAyah.ayah_number === ayahNumber
                     ? isBookmarked
                     : false
+                }
+                folderColors={folderColorsByVerseKey?.get(modalAyah.verse_key)}
+                isPinned={
+                  pinnedLastRead?.surah_number === surah.surah_number &&
+                  pinnedLastRead?.ayah_number === modalAyah.ayah_number
                 }
                 note={
                   notesByVerseKey
@@ -1194,6 +1234,16 @@ export const QuranReader: React.FC<QuranReaderProps> = ({
                 }
                 onToggleAudio={() => handleToggleAudioFor(modalAyah.ayah_number)}
                 onToggleBookmark={() => onToggleBookmark(modalAyah.verse_key)}
+                onTogglePin={
+                  onTogglePinLastRead
+                    ? () =>
+                        onTogglePinLastRead({
+                          surahNumber: surah.surah_number,
+                          ayahNumber: modalAyah.ayah_number,
+                          surahName: displayNameEn,
+                        })
+                    : undefined
+                }
                 onSaveNote={(content) => onSaveNote(content, modalAyah.verse_key)}
                 onJumpToSeerahEvent={(eventId) => {
                   setLearnModalAyahNum(null);
@@ -1325,6 +1375,8 @@ export const QuranReader: React.FC<QuranReaderProps> = ({
       {readingPopover && learnModalAyahNum === null && (
         <WordPopover
           word={readingPopover.word}
+          verseKey={readingPopover.ayah.verse_key}
+          wordIndex={readingPopover.wordIndex}
           anchorRect={readingPopover.anchorRect}
           arabicFontClass={arabicFontClass}
           showTransliteration={showTransliteration}
@@ -1340,6 +1392,139 @@ export const QuranReader: React.FC<QuranReaderProps> = ({
           }}
         />
       )}
+
+      {/* Surah Overview & Revelation Context Pop-up Modal */}
+      {introOpen &&
+        overviewData.hasContent &&
+        typeof document !== 'undefined' &&
+        createPortal(
+          <div
+            className="fixed inset-0 z-50 flex items-center justify-center p-4 sm:p-6"
+            role="dialog"
+            aria-modal="true"
+            aria-label={`${displayNameEn} Overview`}
+          >
+            <div
+              className="fixed inset-0 bg-black/45 backdrop-blur-[2px]"
+              onClick={() => setIntroOpen(false)}
+            />
+            <div
+              className="relative z-10 w-full max-w-2xl max-h-[85dvh] flex flex-col rounded-2xl border shadow-2xl overflow-hidden animate-fade-in"
+              style={{
+                backgroundColor: 'var(--bg-elevated)',
+                borderColor: 'var(--border-strong)',
+              }}
+            >
+              <div
+                className="px-5 py-4 border-b flex items-start justify-between gap-4 shrink-0"
+                style={{ borderColor: 'var(--border-hairline)' }}
+              >
+                <div className="min-w-0">
+                  <div className="flex flex-wrap items-baseline gap-x-2.5 gap-y-0.5">
+                    {displayNameAr && (
+                      <span
+                        dir="rtl"
+                        lang="ar"
+                        className={`${arabicFontClass} text-2xl leading-tight`}
+                        style={{ color: 'var(--text-primary)' }}
+                      >
+                        {displayNameAr}
+                      </span>
+                    )}
+                    <h2
+                      className="font-editorial text-lg sm:text-xl font-semibold"
+                      style={{ color: 'var(--text-primary)' }}
+                    >
+                      {displayNameEn}
+                      {displayNameTranslation && (
+                        <span className="font-normal italic" style={{ color: 'var(--text-muted)' }}>
+                          {' '}
+                          · {displayNameTranslation}
+                        </span>
+                      )}
+                    </h2>
+                  </div>
+                  <p className="text-xs mt-1 tabular-nums" style={{ color: 'var(--accent)' }}>
+                    Surah {surah.surah_number} · {displayRevelationType} · {displayAyahCount} verses · Overview &amp; Revelation Context
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setIntroOpen(false)}
+                  className="p-1.5 rounded-lg opacity-75 hover:opacity-100 cursor-pointer shrink-0"
+                  style={{ color: 'var(--text-muted)', backgroundColor: 'var(--bg-surface)' }}
+                  aria-label="Close Surah overview"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+
+              <div className="p-5 overflow-y-auto space-y-4">
+                {overviewData.introSummary && (
+                  <p
+                    className="font-editorial text-sm sm:text-[15px] leading-[1.8]"
+                    style={{ color: 'var(--text-primary)' }}
+                  >
+                    {overviewData.introSummary}
+                  </p>
+                )}
+
+                {!overviewData.isRedundantConsensus && (
+                  <div
+                    className="rounded-xl p-3.5 border-l-2"
+                    style={{
+                      backgroundColor: 'var(--bg-surface)',
+                      borderColor: 'var(--accent)',
+                    }}
+                  >
+                    <span
+                      className="block text-[10px] font-semibold uppercase tracking-wider mb-1"
+                      style={{ color: 'var(--accent)' }}
+                    >
+                      Revelation Context
+                    </span>
+                    <p className="text-xs leading-relaxed" style={{ color: 'var(--text-secondary)' }}>
+                      {overviewData.cleanedConsensus}
+                    </p>
+                  </div>
+                )}
+
+                {overviewData.introHistorical && (
+                  <p className="text-xs sm:text-sm leading-relaxed" style={{ color: 'var(--text-secondary)' }}>
+                    {overviewData.introHistorical}
+                  </p>
+                )}
+
+                {overviewData.hasDistinctRevNote && (
+                  <p className="text-xs italic leading-relaxed" style={{ color: 'var(--text-muted)' }}>
+                    {overviewData.introRevNote}
+                  </p>
+                )}
+
+                {(overviewData.themes.length > 0 || overviewData.sources.length > 0) && (
+                  <div
+                    className="pt-3 border-t flex flex-wrap items-center justify-between gap-3"
+                    style={{ borderColor: 'var(--border-hairline)' }}
+                  >
+                    <span className="text-[11px]" style={{ color: 'var(--text-muted)' }}>
+                      {overviewData.themes.join(' · ')}
+                    </span>
+                    {overviewData.sources.length > 0 && (
+                      <SourceBadges
+                        sources={overviewData.sources}
+                        onOpenSource={(src) => {
+                          setIntroOpen(false);
+                          handleOpenRawForSource(src);
+                        }}
+                      />
+                    )}
+                  </div>
+                )}
+              </div>
+            </div>
+          </div>,
+          document.body
+        )}
     </div>
   );
 };

@@ -2122,7 +2122,12 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               Current Backup Summary
             </p>
             <p className="tabular-nums">
-              {userStateSnapshot.bookmarks.length} bookmarks · {userStateSnapshot.notes.length} personal reflections · {userStateSnapshot.streak.current_days}-day reading streak · Last read {userStateSnapshot.last_read.surah_number}:{userStateSnapshot.last_read.ayah_number}
+              {userStateSnapshot.bookmarks.length} bookmarks ·{' '}
+              {(userStateSnapshot.bookmark_folders || []).length} folders ·{' '}
+              {userStateSnapshot.notes.length} reflections ·{' '}
+              {(userStateSnapshot.seerah_progress?.completed_episodes || []).length} Seerah episodes ·{' '}
+              {userStateSnapshot.streak.current_days}-day streak · Last read{' '}
+              {userStateSnapshot.last_read.surah_number}:{userStateSnapshot.last_read.ayah_number}
             </p>
           </div>
         </div>
