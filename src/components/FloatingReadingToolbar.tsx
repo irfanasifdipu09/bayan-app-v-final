@@ -40,8 +40,10 @@ export const FloatingReadingToolbar: React.FC<FloatingReadingToolbarProps> = ({
 
   return (
     <div
-      className={`fixed right-3 sm:right-5 z-30 transition-all duration-200 ${
-        audioVisible ? 'bottom-36 md:bottom-24' : 'bottom-20 md:bottom-6'
+      className={`fixed right-[calc(env(safe-area-inset-right,0px)+0.75rem)] sm:right-[calc(env(safe-area-inset-right,0px)+1.25rem)] z-30 transition-all duration-200 ${
+        audioVisible
+          ? 'bottom-[calc(env(safe-area-inset-bottom,0px)+9rem)] md:bottom-[calc(env(safe-area-inset-bottom,0px)+6rem)]'
+          : 'bottom-[calc(env(safe-area-inset-bottom,0px)+5rem)] md:bottom-[calc(env(safe-area-inset-bottom,0px)+1.5rem)]'
       }`}
     >
       {expanded ? (

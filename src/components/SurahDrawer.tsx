@@ -152,7 +152,7 @@ export const SurahDrawer: React.FC<SurahDrawerProps> = ({
         onClick={onClose}
       />
       <aside
-        className="relative z-10 flex h-full w-full max-w-md flex-col border-r shadow-2xl animate-slide-left"
+        className="relative z-10 flex h-full w-full max-w-md flex-col border-r shadow-2xl animate-slide-left pb-safe"
         style={{
           backgroundColor: 'var(--bg-canvas)',
           borderColor: 'var(--border-hairline)',
@@ -160,7 +160,7 @@ export const SurahDrawer: React.FC<SurahDrawerProps> = ({
       >
         {/* Header */}
         <div
-          className="flex items-center justify-between px-5 py-4 border-b"
+          className="flex items-center justify-between px-5 py-4 pt-[calc(env(safe-area-inset-top,0px)+1rem)] border-b"
           style={{ borderColor: 'var(--border-hairline)' }}
         >
           <div>

@@ -520,7 +520,7 @@ export const LearnPanel: React.FC<LearnPanelProps> = ({
     <div
       onTouchStart={handleTouchStart}
       onTouchEnd={handleTouchEnd}
-      className={`relative ${isModal ? 'md:px-10' : 'md:px-8'}`}
+      className="relative md:px-14"
     >
 
       {/* Floating Auto-Collapsing Right-Side Headings Rail (1-click vertical dock + expandable labels) */}

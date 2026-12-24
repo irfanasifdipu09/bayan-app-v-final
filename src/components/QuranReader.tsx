@@ -588,7 +588,7 @@ export const QuranReader: React.FC<QuranReaderProps> = ({
   return (
     <div
       className={`${
-        readMode === 'card' ? 'max-w-6xl' : 'max-w-3xl pl-8 sm:pl-10'
+        readMode === 'card' ? 'max-w-6xl' : 'max-w-3xl pl-8 sm:pl-10 md:pl-12 md:pr-8'
       } mx-auto px-4 sm:px-6 pt-6 transition-all ${
         playerVisible ? 'pb-44 md:pb-32' : 'pb-28 md:pb-20'
       }`}
@@ -1120,40 +1120,42 @@ export const QuranReader: React.FC<QuranReaderProps> = ({
         >
           {/* Compact Modal Top Bar */}
           <div
-            className="h-14 shrink-0 px-4 sm:px-6 border-b flex items-center justify-between gap-4 backdrop-blur-md"
+            className="shrink-0 border-b backdrop-blur-md pt-safe"
             style={{
               backgroundColor: 'color-mix(in srgb, var(--bg-canvas) 92%, transparent)',
               borderColor: 'var(--border-hairline)',
             }}
           >
-            <div className="flex items-center gap-2 min-w-0">
-              <span
-                className="text-xs font-semibold tabular-nums px-2 py-0.5 rounded-full"
-                style={{ backgroundColor: 'var(--accent-soft)', color: 'var(--accent)' }}
+            <div className="h-14 px-4 sm:px-6 flex items-center justify-between gap-4">
+              <div className="flex items-center gap-2 min-w-0">
+                <span
+                  className="text-xs font-semibold tabular-nums px-2 py-0.5 rounded-full"
+                  style={{ backgroundColor: 'var(--accent-soft)', color: 'var(--accent)' }}
+                >
+                  Learn
+                </span>
+                <span className="font-editorial text-sm sm:text-base font-medium truncate" style={{ color: 'var(--text-primary)' }}>
+                  {displayNameEn} · {modalAyah.verse_key}
+                </span>
+              </div>
+              <button
+                type="button"
+                onClick={() => setLearnModalAyahNum(null)}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border text-xs font-medium cursor-pointer shrink-0 hover:opacity-85"
+                style={{
+                  backgroundColor: 'var(--bg-elevated)',
+                  borderColor: 'var(--border-strong)',
+                  color: 'var(--text-primary)',
+                }}
               >
-                Learn
-              </span>
-              <span className="font-editorial text-sm sm:text-base font-medium truncate" style={{ color: 'var(--text-primary)' }}>
-                {displayNameEn} · {modalAyah.verse_key}
-              </span>
+                <X className="w-3.5 h-3.5" />
+                <span>Back to Reading</span>
+              </button>
             </div>
-            <button
-              type="button"
-              onClick={() => setLearnModalAyahNum(null)}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border text-xs font-medium cursor-pointer shrink-0 hover:opacity-85"
-              style={{
-                backgroundColor: 'var(--bg-elevated)',
-                borderColor: 'var(--border-strong)',
-                color: 'var(--text-primary)',
-              }}
-            >
-              <X className="w-3.5 h-3.5" />
-              <span>Back to Reading</span>
-            </button>
           </div>
 
           {/* Scrollable Learn Body */}
-          <div className="flex-1 overflow-y-auto px-4 sm:px-6 py-6 pb-24">
+          <div className="flex-1 overflow-y-auto px-4 sm:px-6 py-6 pb-[calc(env(safe-area-inset-bottom,0px)+6rem)]">
             <div className="max-w-6xl mx-auto">
               <LearnPanel
                 surah={surah}
@@ -1208,7 +1210,7 @@ export const QuranReader: React.FC<QuranReaderProps> = ({
       {/* Sleek Bottom Audio Mini-Player Bar */}
       {playerVisible && (
         <div
-          className="fixed left-3 right-3 bottom-16 md:bottom-4 z-40 max-w-2xl mx-auto rounded-2xl border px-4 py-3 shadow-xl backdrop-blur-md animate-slide-up"
+          className="fixed left-3 right-3 bottom-[calc(env(safe-area-inset-bottom,0px)+4rem)] md:bottom-[calc(env(safe-area-inset-bottom,0px)+1rem)] z-40 max-w-2xl mx-auto rounded-2xl border px-4 py-3 shadow-xl backdrop-blur-md animate-slide-up"
           style={{
             backgroundColor: 'color-mix(in srgb, var(--bg-elevated) 95%, transparent)',
             borderColor: 'var(--border-strong)',

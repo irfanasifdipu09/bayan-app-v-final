@@ -467,6 +467,20 @@ export interface AppSettings {
   proxy_passcode: string;
   github_owner: string;
   github_repo: string;
+  auto_check_updates?: boolean;
+  auto_apply_delta_updates?: boolean;
+}
+
+export interface AppUpdateInfo {
+  tag_name: string;
+  version: string;
+  name: string;
+  body: string;
+  published_at: string;
+  html_url: string;
+  download_url: string;
+  asset_name?: string;
+  platform: 'android' | 'windows' | 'other';
 }
 
 export interface UserStateSnapshot {
@@ -501,6 +515,7 @@ export interface UpdateCheckResult {
   current_data_version: string;
   latest_data_version: string;
   latest_app_tag?: string;
+  resolved_data_tag?: string;
   changelog: string;
   changed_files: string[];
   new_files: string[];

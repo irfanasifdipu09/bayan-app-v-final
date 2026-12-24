@@ -42,6 +42,8 @@ export const DEFAULT_SETTINGS: AppSettings = {
   proxy_passcode: DEFAULT_PROXY_PASSCODE.trim(),
   github_owner: DEFAULT_GITHUB_OWNER,
   github_repo: DEFAULT_GITHUB_REPO,
+  auto_check_updates: true,
+  auto_apply_delta_updates: true,
 };
 
 export interface ResolvedDigest {

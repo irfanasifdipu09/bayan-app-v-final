@@ -4,12 +4,14 @@ import {
   ChevronDown,
   Database,
   Download,
+  ExternalLink,
   HardDrive,
   Pause,
   Play,
   Plus,
   RefreshCw,
   ShieldCheck,
+  Sparkles,
   Trash2,
   Upload,
   X,
@@ -17,6 +19,7 @@ import {
 import type {
   AppSettings,
   AppSurahData,
+  AppUpdateInfo,
   ArabicFontFamily,
   DataSourceMode,
   GitHubReleaseInfo,
@@ -37,6 +40,7 @@ import { DEFAULT_PROXY_URL } from '../config/dataConfig';
 import {
   cacheQuickPack,
   checkForUpdates,
+  fetchAppUpdateInfo,
   getLocalGitHubToken,
   loadRawTafsir,
   purgeStarterCache,
@@ -76,9 +80,11 @@ interface SettingsViewProps {
   currentSurah?: AppSurahData | null;
   currentSurahIndexEntry?: SurahIndexItem;
   seerahTimeline?: SeerahTimelinePayload | null;
+  latestAppUpdate?: AppUpdateInfo | null;
   onUpdateSettings: (patch: Partial<AppSettings>) => void;
   onDataRefreshed: (newVersion?: string) => Promise<void>;
   onImportBackup: (snapshot: UserStateSnapshot) => Promise<void>;
+  onAppUpdateFound?: (update: AppUpdateInfo | null) => void;
 }
 
 type SettingsTab = 'reading' | 'source' | 'updates' | 'resources' | 'backup';
@@ -92,9 +98,11 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   currentSurah,
   currentSurahIndexEntry,
   seerahTimeline,
+  latestAppUpdate = null,
   onUpdateSettings,
   onDataRefreshed,
   onImportBackup,
+  onAppUpdateFound,
 }) => {
   const [tab, setTab] = useState<SettingsTab>(initialTab);
   const [rawStoreForCoverage, setRawStoreForCoverage] = useState<RawSurahStore | null>(null);
@@ -137,6 +145,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   // Update center state
   const [checking, setChecking] = useState(false);
   const [checkResult, setCheckResult] = useState<UpdateCheckResult | null>(null);
+  const [manualAppUpdate, setManualAppUpdate] = useState<AppUpdateInfo | null>(null);
   const [syncing, setSyncing] = useState(false);
   const [syncProgress, setSyncProgress] = useState<{ done: number; total: number; file: string } | null>(null);
   const [syncNotice, setSyncNotice] = useState<string | null>(null);
@@ -243,8 +252,13 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     setSyncNotice(null);
     setSyncIsError(false);
     try {
-      const res = await checkForUpdates(settings, dataVersion);
+      const [res, appUpd] = await Promise.all([
+        checkForUpdates(settings, dataVersion, true),
+        fetchAppUpdateInfo(),
+      ]);
       setCheckResult(res);
+      setManualAppUpdate(appUpd);
+      onAppUpdateFound?.(appUpd);
     } catch (err) {
       setSyncIsError(true);
       setSyncNotice(err instanceof Error ? err.message : 'Unable to check for updates.');
@@ -1356,6 +1370,115 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             </button>
           </div>
 
+          {/* Automatic Update Preferences */}
+          <div
+            className="rounded-xl border p-5 space-y-3.5"
+            style={{ backgroundColor: 'var(--bg-elevated)', borderColor: 'var(--border-hairline)' }}
+          >
+            <div>
+              <h3 className="text-sm font-semibold" style={{ color: 'var(--text-primary)' }}>
+                Automatic Updates
+              </h3>
+              <p className="text-xs mt-0.5" style={{ color: 'var(--text-muted)' }}>
+                Keep your study library fresh without touching your bookmarks, notes, or reading streak.
+              </p>
+            </div>
+
+            <div className="space-y-3 pt-1">
+              <label className="flex items-start justify-between gap-4 cursor-pointer select-none">
+                <div>
+                  <span className="text-xs font-medium block" style={{ color: 'var(--text-primary)' }}>
+                    Auto-check for updates on launch
+                  </span>
+                  <span className="text-[11px] block mt-0.5" style={{ color: 'var(--text-muted)' }}>
+                    Quietly checks for newer <code className="text-[10px]">data-v*</code> content and <code className="text-[10px]">app-v*</code> releases at most once every 6 hours.
+                  </span>
+                </div>
+                <input
+                  type="checkbox"
+                  checked={settings.auto_check_updates !== false}
+                  onChange={(e) => onUpdateSettings({ auto_check_updates: e.target.checked })}
+                  className="accent-[var(--accent)] w-4 h-4 mt-0.5 shrink-0 cursor-pointer"
+                />
+              </label>
+
+              <label className="flex items-start justify-between gap-4 pt-3 border-t cursor-pointer select-none" style={{ borderColor: 'var(--border-hairline)' }}>
+                <div>
+                  <span className="text-xs font-medium block" style={{ color: 'var(--text-primary)' }}>
+                    Auto-apply delta data updates silently
+                  </span>
+                  <span className="text-[11px] block mt-0.5" style={{ color: 'var(--text-muted)' }}>
+                    Automatically downloads only changed SHA-256 study files from <code className="text-[10px]">checksums.json</code> and keeps your personal data untouched.
+                  </span>
+                </div>
+                <input
+                  type="checkbox"
+                  checked={settings.auto_apply_delta_updates !== false}
+                  onChange={(e) => onUpdateSettings({ auto_apply_delta_updates: e.target.checked })}
+                  className="accent-[var(--accent)] w-4 h-4 mt-0.5 shrink-0 cursor-pointer"
+                />
+              </label>
+            </div>
+          </div>
+
+          {/* App Release Update Card (if newer app-v* exists on GitHub Releases) */}
+          {(manualAppUpdate || latestAppUpdate) && (() => {
+            const upd = manualAppUpdate || latestAppUpdate!;
+            const ctaLabel =
+              upd.platform === 'android'
+                ? 'Download Android APK'
+                : upd.platform === 'windows'
+                ? 'Download Windows Installer'
+                : 'Download Update';
+            return (
+              <div
+                className="rounded-xl border p-5 space-y-3 animate-fade-in"
+                style={{
+                  backgroundColor: 'var(--accent-soft)',
+                  borderColor: 'var(--accent)',
+                }}
+              >
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-2">
+                    <Sparkles className="w-4 h-4 shrink-0" style={{ color: 'var(--accent)' }} />
+                    <h3 className="text-sm font-semibold" style={{ color: 'var(--text-primary)' }}>
+                      Bayan v{upd.version} Available
+                    </h3>
+                  </div>
+                  <span className="text-[11px] font-medium tabular-nums" style={{ color: 'var(--accent)' }}>
+                    {upd.tag_name}
+                  </span>
+                </div>
+                {upd.body && (
+                  <p
+                    className="font-editorial text-xs sm:text-sm leading-relaxed whitespace-pre-line line-clamp-4"
+                    style={{ color: 'var(--text-secondary)' }}
+                  >
+                    {upd.body}
+                  </p>
+                )}
+                <div className="flex flex-wrap items-center gap-3 pt-1">
+                  <a
+                    href={upd.download_url}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex items-center gap-2 px-4 py-2 rounded-lg text-xs font-medium cursor-pointer hover:opacity-90"
+                    style={{ backgroundColor: 'var(--accent)', color: 'var(--accent-contrast)' }}
+                  >
+                    <Download className="w-3.5 h-3.5" />
+                    <span>{ctaLabel}</span>
+                    <ExternalLink className="w-3 h-3 opacity-80" />
+                  </a>
+                  {upd.asset_name && (
+                    <span className="text-[11px]" style={{ color: 'var(--text-muted)' }}>
+                      {upd.asset_name}
+                    </span>
+                  )}
+                </div>
+              </div>
+            );
+          })()}
+
           {checkResult && (
             <div
               className="rounded-xl border p-5 space-y-4 animate-fade-in"
@@ -1371,6 +1494,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 </h3>
                 <span className="text-[11px] tabular-nums" style={{ color: 'var(--text-muted)' }}>
                   Latest data: {checkResult.latest_data_version}
+                  {checkResult.resolved_data_tag ? ` (${checkResult.resolved_data_tag})` : ''}
                 </span>
               </div>
 

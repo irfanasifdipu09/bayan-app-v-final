@@ -672,7 +672,7 @@ export const RawTafsirDrawer: React.FC<RawTafsirDrawerProps> = ({
         }}
       >
         <div
-          className="flex items-center justify-between px-6 py-4 border-b"
+          className="flex items-center justify-between px-6 py-4 pt-[calc(env(safe-area-inset-top,0px)+1rem)] border-b"
           style={{ borderColor: 'var(--border-hairline)' }}
         >
           <div>
@@ -697,7 +697,7 @@ export const RawTafsirDrawer: React.FC<RawTafsirDrawerProps> = ({
           </button>
         </div>
 
-        <div className="flex-1 overflow-y-auto px-6 pt-6 pb-24 md:pb-8">
+        <div className="flex-1 overflow-y-auto px-6 pt-6 pb-[calc(env(safe-area-inset-bottom,0px)+6rem)] md:pb-[calc(env(safe-area-inset-bottom,0px)+2rem)]">
           <InlineTafsirArchive
             surahNumber={surahNumber}
             ayahNumber={ayahNumber}

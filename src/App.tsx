@@ -1,8 +1,9 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
-import { BookOpen, Clock, Bookmark, Settings, Menu, Loader2, Home, ScrollText } from 'lucide-react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { BookOpen, Clock, Bookmark, Settings, Menu, Loader2, Home, ScrollText, Download, ExternalLink, X, Check } from 'lucide-react';
 import type {
   AppSettings,
   AppSurahData,
+  AppUpdateInfo,
   BookmarkItem,
   LastReadState,
   PersonalNote,
@@ -27,6 +28,8 @@ import {
 import { STARTER_SEERAH_TIMELINE } from './data/starterSeerah';
 import { STARTER_SURAHS } from './data/starterSurahs';
 import {
+  checkForUpdates,
+  fetchAppUpdateInfo,
   getCacheNamespace,
   loadAllCachedSurahs,
   loadRegistry,
@@ -34,9 +37,12 @@ import {
   loadSeerahTimeline,
   loadSurah,
   loadSurahIndex,
+  markAutoUpdateChecked,
   purgeStarterCache,
   readCachedContentSnapshot,
   readPersistedSourceConfig,
+  runDeltaSync,
+  shouldRunAutoUpdateCheck,
   writePersistedSourceConfig,
 } from './services/dataSource';
 import { getUserState, setUserState } from './services/db';
@@ -142,6 +148,18 @@ function StudyApp() {
   const [seerahTimelineNs, setSeerahTimelineNs] = useState<string>('');
   const [registry, setRegistry] = useState<RegistryPayload>(STARTER_REGISTRY);
   const [dataVersion, setDataVersion] = useState<string>(STARTER_DATA_VERSION);
+
+  // Auto-update banner & silent delta sync toast
+  const [appUpdate, setAppUpdate] = useState<AppUpdateInfo | null>(null);
+  const [dismissedAppUpdateTag, setDismissedAppUpdateTag] = useState<string | null>(() => {
+    try {
+      return localStorage.getItem('qs_dismissed_app_update_v1');
+    } catch {
+      return null;
+    }
+  });
+  const [updateToast, setUpdateToast] = useState<string | null>(null);
+  const autoCheckAttemptedRef = useRef(false);
 
   // Hydrate persisted source config + user_state + content_cache strictly BEFORE first network fetch
   useEffect(() => {
@@ -339,6 +357,76 @@ function StudyApp() {
     settings.github_repo,
     settings.proxy_url,
   ]);
+
+  // Launch auto-update engine (throttled once every 6 hours, never touches user_state)
+  useEffect(() => {
+    if (!hydrated) return;
+    if (autoCheckAttemptedRef.current) return;
+    if (settings.auto_check_updates === false) return;
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
+    if (!shouldRunAutoUpdateCheck()) {
+      autoCheckAttemptedRef.current = true;
+      return;
+    }
+
+    autoCheckAttemptedRef.current = true;
+    markAutoUpdateChecked();
+
+    let cancelled = false;
+    (async () => {
+      try {
+        const [appRes, dataRes] = await Promise.allSettled([
+          fetchAppUpdateInfo(),
+          settings.data_source_mode !== 'starter'
+            ? checkForUpdates(settings, dataVersion, true)
+            : Promise.resolve(null),
+        ]);
+
+        if (cancelled) return;
+
+        if (appRes.status === 'fulfilled' && appRes.value) {
+          setAppUpdate(appRes.value);
+        }
+
+        if (
+          settings.auto_apply_delta_updates !== false &&
+          dataRes.status === 'fulfilled' &&
+          dataRes.value &&
+          !dataRes.value.error &&
+          dataRes.value.changed_files.length > 0
+        ) {
+          const outcome = await runDeltaSync(
+            settings,
+            dataRes.value.changed_files,
+            dataRes.value.registry,
+            dataRes.value.checksums
+          );
+          if (cancelled) return;
+          if (outcome.syncedCount > 0) {
+            await refreshContent(dataRes.value.latest_data_version);
+            if (!cancelled) {
+              setUpdateToast(
+                `Updated ${outcome.syncedCount} study file${outcome.syncedCount === 1 ? '' : 's'} to ${dataRes.value.latest_data_version}`
+              );
+            }
+          }
+        }
+      } catch {
+        // Silent background check never blocks launch
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [hydrated, settings.auto_check_updates]);
+
+  useEffect(() => {
+    if (!updateToast) return;
+    const timer = window.setTimeout(() => setUpdateToast(null), 5000);
+    return () => window.clearTimeout(timer);
+  }, [updateToast]);
 
   // Load selected Surah strictly on demand when viewing Quran or changing Surah
   useEffect(() => {
@@ -920,13 +1008,13 @@ function StudyApp() {
     >
       {/* Top Bar Contract: [Brand Wordmark] — [4 clean nav links] — [1 primary action] */}
       <header
-        className="sticky top-0 z-30 h-14 border-b backdrop-blur-md transition-colors"
+        className="sticky top-0 z-30 border-b backdrop-blur-md transition-colors pt-safe"
         style={{
           backgroundColor: 'color-mix(in srgb, var(--bg-canvas) 90%, transparent)',
           borderColor: 'var(--border-hairline)',
         }}
       >
-        <div className="max-w-6xl mx-auto h-full px-4 sm:px-6 flex items-center justify-between gap-3 lg:gap-6">
+        <div className="max-w-6xl mx-auto h-14 px-4 sm:px-6 flex items-center justify-between gap-3 lg:gap-6">
           {/* Zone 1: Bayan Logo + Wordmark */}
           <button
             type="button"
@@ -1013,6 +1101,70 @@ function StudyApp() {
           </div>
         </div>
       </header>
+
+      {/* Sleek App Release Update Banner */}
+      {appUpdate && appUpdate.tag_name !== dismissedAppUpdateTag && (
+        <div
+          className="border-b px-4 sm:px-6 py-2.5 animate-fade-in"
+          style={{
+            backgroundColor: 'var(--accent-soft)',
+            borderColor: 'var(--border-hairline)',
+          }}
+          role="region"
+          aria-label="App update available"
+        >
+          <div className="max-w-6xl mx-auto flex flex-wrap items-center justify-between gap-3">
+            <div className="min-w-0 flex-1">
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="text-xs font-semibold" style={{ color: 'var(--accent)' }}>
+                  Bayan v{appUpdate.version} Available
+                </span>
+                {appUpdate.body && (
+                  <span
+                    className="text-xs truncate max-w-xl"
+                    style={{ color: 'var(--text-secondary)' }}
+                  >
+                    {appUpdate.body.replace(/\s+/g, ' ').trim()}
+                  </span>
+                )}
+              </div>
+            </div>
+            <div className="flex items-center gap-2 shrink-0">
+              <a
+                href={appUpdate.download_url}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium cursor-pointer hover:opacity-90"
+                style={{
+                  backgroundColor: 'var(--accent)',
+                  color: 'var(--accent-contrast)',
+                }}
+              >
+                <Download className="w-3.5 h-3.5" />
+                <span>Download Update</span>
+                <ExternalLink className="w-3 h-3 opacity-80" />
+              </a>
+              <button
+                type="button"
+                onClick={() => {
+                  setDismissedAppUpdateTag(appUpdate.tag_name);
+                  try {
+                    localStorage.setItem('qs_dismissed_app_update_v1', appUpdate.tag_name);
+                  } catch {
+                    // ignore
+                  }
+                }}
+                className="p-1.5 rounded-lg hover:opacity-80 cursor-pointer"
+                style={{ color: 'var(--text-muted)' }}
+                aria-label="Dismiss app update banner"
+                title="Dismiss"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* Main Content Canvas */}
       <main className="flex-1">
@@ -1185,9 +1337,11 @@ function StudyApp() {
                 : undefined
             }
             seerahTimeline={seerahTimeline}
+            latestAppUpdate={appUpdate}
             onUpdateSettings={handleUpdateSettings}
             onDataRefreshed={refreshContent}
             onImportBackup={handleImportBackup}
+            onAppUpdateFound={setAppUpdate}
           />
         )}
       </main>
@@ -1241,6 +1395,23 @@ function StudyApp() {
 
       {/* Quiet Offline Connectivity Indicator */}
       <OfflineIndicator />
+
+      {/* Subtle Silent Delta Update Toast */}
+      {updateToast && (
+        <div
+          className="fixed right-[calc(env(safe-area-inset-right,0px)+1rem)] bottom-[calc(env(safe-area-inset-bottom,0px)+4.5rem)] md:bottom-[calc(env(safe-area-inset-bottom,0px)+1.25rem)] z-40 inline-flex items-center gap-2 rounded-lg border px-3.5 py-2 text-xs font-medium shadow-md animate-fade-in"
+          style={{
+            backgroundColor: 'var(--bg-elevated)',
+            borderColor: 'var(--accent)',
+            color: 'var(--text-primary)',
+          }}
+          role="status"
+          aria-live="polite"
+        >
+          <Check className="w-3.5 h-3.5 shrink-0" style={{ color: 'var(--accent)' }} />
+          <span>{updateToast}</span>
+        </div>
+      )}
     </div>
   );
 }

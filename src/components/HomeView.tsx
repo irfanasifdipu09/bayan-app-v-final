@@ -337,7 +337,7 @@ export const HomeView: React.FC<HomeViewProps> = ({
             <p
               dir="rtl"
               lang="ar"
-              className={`${arabicFontClass} text-3xl sm:text-4xl leading-[1.55] mb-0.5`}
+              className={`${arabicFontClass} text-left text-3xl sm:text-4xl leading-[1.55] mb-0.5`}
               style={{ color: 'var(--accent)' }}
             >
               {greeting.arabic}

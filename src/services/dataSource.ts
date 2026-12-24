@@ -13,6 +13,7 @@ import { STARTER_SURAHS } from '../data/starterSurahs';
 import type {
   AppSettings,
   AppSurahData,
+  AppUpdateInfo,
   ChecksumsPayload,
   ContentCacheSnapshot,
   DataSourceMode,
@@ -39,6 +40,10 @@ import {
   setCachedContent,
 } from './db';
 import {
+  APP_RELEASES_URL,
+  AUTO_UPDATE_CHECK_INTERVAL_MS,
+  CURRENT_APP_VERSION,
+  DEFAULT_DATA_RELEASE_TAG,
   DEFAULT_PROXY_PASSCODE,
   DEFAULT_PROXY_URL,
   PROXY_PASSCODE_HEADER,
@@ -47,8 +52,153 @@ import { inferRevelationType, parseGroupRangeSpan } from '../utils/study';
 
 const GITHUB_TOKEN_KEY = 'qs_local_github_ro_token';
 const SOURCE_CONFIG_KEY = 'qs_source_config_v1';
+const RESOLVED_LATEST_DATA_TAG_KEY = 'qs_resolved_latest_data_tag_v1';
+const LAST_AUTO_UPDATE_CHECK_KEY = 'qs_last_auto_update_check_v1';
+const LATEST_TAG_MEMORY_TTL_MS = 5 * 60 * 1000;
 
 export const QUICK_PACK_SURAHS = [1, 18, 36, 96, 108] as const;
+
+export function extractSemVerString(input: string): string {
+  return input
+    .trim()
+    .replace(/^(?:data|app)[-_]?v?/i, '')
+    .replace(/^v/i, '');
+}
+
+export function compareSemVer(a: string, b: string): number {
+  const parse = (val: string): [number, number, number] => {
+    const cleaned = extractSemVerString(val);
+    const m = cleaned.match(/(\d+)(?:\.(\d+))?(?:\.(\d+))?/);
+    if (!m) return [0, 0, 0];
+    return [Number(m[1] || 0), Number(m[2] || 0), Number(m[3] || 0)];
+  };
+  const pa = parse(a);
+  const pb = parse(b);
+  for (let i = 0; i < 3; i++) {
+    if (pa[i] !== pb[i]) return pa[i] - pb[i];
+  }
+  return 0;
+}
+
+export function shouldRunAutoUpdateCheck(): boolean {
+  try {
+    const raw = localStorage.getItem(LAST_AUTO_UPDATE_CHECK_KEY);
+    if (!raw) return true;
+    const lastTs = Number(raw);
+    if (!Number.isFinite(lastTs) || lastTs <= 0) return true;
+    return Date.now() - lastTs >= AUTO_UPDATE_CHECK_INTERVAL_MS;
+  } catch {
+    return true;
+  }
+}
+
+export function markAutoUpdateChecked(): void {
+  try {
+    localStorage.setItem(LAST_AUTO_UPDATE_CHECK_KEY, String(Date.now()));
+  } catch {
+    // Ignore storage quota errors
+  }
+}
+
+let cachedLatestDataTag: { scopeKey: string; tag: string; resolvedAt: number } | null = null;
+let inFlightLatestTagLookup: { scopeKey: string; promise: Promise<string> } | null = null;
+
+function getSourceScopeKey(settings: AppSettings): string {
+  if (settings.data_source_mode === 'proxy') {
+    return `proxy:${normalizeProxyUrl(settings.proxy_url || DEFAULT_PROXY_URL)}`;
+  }
+  const owner = (settings.github_owner || '').trim() || DEFAULT_GITHUB_OWNER;
+  const repo = (settings.github_repo || '').trim() || DEFAULT_GITHUB_REPO;
+  return `github:${owner}/${repo}`;
+}
+
+function readPersistedLatestDataTag(): string {
+  try {
+    const saved = localStorage.getItem(RESOLVED_LATEST_DATA_TAG_KEY)?.trim();
+    return saved || DEFAULT_DATA_RELEASE_TAG;
+  } catch {
+    return DEFAULT_DATA_RELEASE_TAG;
+  }
+}
+
+function persistLatestDataTag(tag: string): void {
+  try {
+    localStorage.setItem(RESOLVED_LATEST_DATA_TAG_KEY, tag);
+  } catch {
+    // Ignore storage issues
+  }
+}
+
+/**
+ * Dynamically resolves the newest non-draft `data-v*` release tag from `/releases`
+ * when `pinned_release_tag === 'latest'`, falling back to `DEFAULT_DATA_RELEASE_TAG`.
+ */
+export async function resolveLatestDataTag(
+  settings: AppSettings,
+  forceRefresh = false
+): Promise<string> {
+  if (settings.data_source_mode === 'starter') {
+    return STARTER_DATA_VERSION;
+  }
+  const scopeKey = getSourceScopeKey(settings);
+  if (
+    !forceRefresh &&
+    cachedLatestDataTag &&
+    cachedLatestDataTag.scopeKey === scopeKey &&
+    Date.now() - cachedLatestDataTag.resolvedAt < LATEST_TAG_MEMORY_TTL_MS
+  ) {
+    return cachedLatestDataTag.tag;
+  }
+  if (!forceRefresh && inFlightLatestTagLookup && inFlightLatestTagLookup.scopeKey === scopeKey) {
+    return inFlightLatestTagLookup.promise;
+  }
+
+  const promise = (async () => {
+    try {
+      const releases = await fetchGitHubReleases(settings);
+      const dataReleases = releases
+        .filter((r) => /^data-v/i.test(r.tag_name))
+        .sort((a, b) => {
+          const semDiff = compareSemVer(b.tag_name, a.tag_name);
+          if (semDiff !== 0) return semDiff;
+          return (b.published_at || '').localeCompare(a.published_at || '');
+        });
+
+      const resolved = dataReleases[0]?.tag_name || readPersistedLatestDataTag();
+      cachedLatestDataTag = { scopeKey, tag: resolved, resolvedAt: Date.now() };
+      if (dataReleases[0]?.tag_name) {
+        persistLatestDataTag(resolved);
+      }
+      return resolved;
+    } catch {
+      const fallback = readPersistedLatestDataTag();
+      cachedLatestDataTag = { scopeKey, tag: fallback, resolvedAt: Date.now() };
+      return fallback;
+    } finally {
+      if (inFlightLatestTagLookup?.scopeKey === scopeKey) {
+        inFlightLatestTagLookup = null;
+      }
+    }
+  })();
+
+  inFlightLatestTagLookup = { scopeKey, promise };
+  return promise;
+}
+
+export async function resolveEffectiveDataTag(
+  settings: AppSettings,
+  tagOverride?: string,
+  forceRefresh = false
+): Promise<string> {
+  if (tagOverride && tagOverride.trim()) {
+    return tagOverride.trim();
+  }
+  const pinned = (settings.pinned_release_tag || 'latest').trim();
+  if (pinned && pinned !== 'latest') {
+    return pinned;
+  }
+  return resolveLatestDataTag(settings, forceRefresh);
+}
 
 export interface PersistedSourceConfig {
   data_source_mode?: DataSourceMode;
@@ -810,8 +960,7 @@ export async function fetchJsonFromRemote<T>(
   signal?: AbortSignal
 ): Promise<{ data: T; rawText: string; sha256: string; byteLength: number }> {
   const mode = settings.data_source_mode;
-  const tag =
-    tagOverride || (settings.pinned_release_tag && settings.pinned_release_tag !== 'latest' ? settings.pinned_release_tag : '');
+  const tag = await resolveEffectiveDataTag(settings, tagOverride);
   const cleanPath = path.replace(/^\/+/, '');
 
   if (mode === 'proxy') {
@@ -1679,7 +1828,15 @@ export async function fetchGitHubReleases(settings: AppSettings): Promise<GitHub
     }
 
     return raw
-      .filter((r): r is Record<string, unknown> => Boolean(r && typeof r === 'object' && typeof (r as Record<string, unknown>).tag_name === 'string'))
+      .filter(
+        (r): r is Record<string, unknown> =>
+          Boolean(
+            r &&
+              typeof r === 'object' &&
+              typeof (r as Record<string, unknown>).tag_name === 'string' &&
+              (r as Record<string, unknown>).draft !== true
+          )
+      )
       .map((r) => {
         const tag = String(r.tag_name);
         return {
@@ -1695,9 +1852,101 @@ export async function fetchGitHubReleases(settings: AppSettings): Promise<GitHub
   }
 }
 
+function detectAppPlatform(): AppUpdateInfo['platform'] {
+  if (typeof navigator === 'undefined') return 'other';
+  const ua = navigator.userAgent.toLowerCase();
+  if (ua.includes('android')) return 'android';
+  if (ua.includes('windows') || ua.includes('win32') || ua.includes('win64')) return 'windows';
+  return 'other';
+}
+
+/**
+ * Checks GitHub Releases (`APP_RELEASES_URL`) for a newer non-draft `app-v*` release
+ * (SemVer > CURRENT_APP_VERSION). Gracefully ignores 404 or offline errors.
+ */
+export async function fetchAppUpdateInfo(): Promise<AppUpdateInfo | null> {
+  if (!APP_RELEASES_URL.trim()) return null;
+  try {
+    const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+    const timeoutId = controller ? window.setTimeout(() => controller.abort(), 9000) : null;
+    const res = await fetch(APP_RELEASES_URL, {
+      headers: { Accept: 'application/vnd.github+json' },
+      signal: controller?.signal,
+    }).finally(() => {
+      if (timeoutId !== null) window.clearTimeout(timeoutId);
+    });
+
+    // Gracefully ignore 404 / private repo / rate limit
+    if (!res.ok) return null;
+
+    const raw = (await res.json()) as unknown;
+    if (!Array.isArray(raw)) return null;
+
+    const candidates = raw
+      .filter((r): r is Record<string, unknown> => {
+        if (!r || typeof r !== 'object') return false;
+        const obj = r as Record<string, unknown>;
+        if (obj.draft === true || obj.prerelease === true) return false;
+        const tag = typeof obj.tag_name === 'string' ? obj.tag_name.trim() : '';
+        return /^app-v/i.test(tag);
+      })
+      .sort((a, b) => compareSemVer(String(b.tag_name), String(a.tag_name)));
+
+    const newest = candidates[0];
+    if (!newest) return null;
+
+    const tagName = String(newest.tag_name).trim();
+    if (compareSemVer(tagName, CURRENT_APP_VERSION) <= 0) {
+      return null;
+    }
+
+    const platform = detectAppPlatform();
+    const rawAssets = Array.isArray(newest.assets) ? newest.assets : [];
+    const assets = rawAssets.filter(
+      (a): a is Record<string, unknown> =>
+        Boolean(a && typeof a === 'object' && typeof (a as Record<string, unknown>).browser_download_url === 'string')
+    );
+
+    const findAsset = (extList: string[]) =>
+      assets.find((a) => {
+        const name = String(a.name ?? '').toLowerCase();
+        return extList.some((ext) => name.endsWith(ext));
+      });
+
+    const apkAsset = findAsset(['.apk']);
+    const winAsset = findAsset(['.exe', '.msi']);
+    const matchedAsset =
+      platform === 'android'
+        ? apkAsset
+        : platform === 'windows'
+        ? winAsset
+        : apkAsset || winAsset;
+
+    const htmlUrl =
+      typeof newest.html_url === 'string' && newest.html_url
+        ? newest.html_url
+        : 'https://github.com/irfanasifdipu09/Bayan-App/releases';
+
+    return {
+      tag_name: tagName,
+      version: extractSemVerString(tagName),
+      name: typeof newest.name === 'string' && newest.name ? newest.name : tagName,
+      body: typeof newest.body === 'string' ? newest.body.trim() : '',
+      published_at: typeof newest.published_at === 'string' ? newest.published_at : '',
+      html_url: htmlUrl,
+      download_url: matchedAsset ? String(matchedAsset.browser_download_url) : htmlUrl,
+      asset_name: matchedAsset && typeof matchedAsset.name === 'string' ? matchedAsset.name : undefined,
+      platform,
+    };
+  } catch {
+    return null;
+  }
+}
+
 export async function checkForUpdates(
   settings: AppSettings,
-  currentDataVersion: string
+  currentDataVersion: string,
+  forceTagRefresh = true
 ): Promise<UpdateCheckResult> {
   const checked_at = new Date().toISOString();
 
@@ -1742,12 +1991,16 @@ export async function checkForUpdates(
   }
 
   try {
-    const [releases, regOutcome, sumOutcome, cacheStats] = await Promise.all([
+    const [releases, resolvedTag] = await Promise.all([
       fetchGitHubReleases(settings),
-      fetchJsonFromRemote<unknown>('resources/registry.json', settings)
+      resolveEffectiveDataTag(settings, undefined, forceTagRefresh),
+    ]);
+
+    const [regOutcome, sumOutcome, cacheStats] = await Promise.all([
+      fetchJsonFromRemote<unknown>('resources/registry.json', settings, resolvedTag)
         .then((r) => ({ ok: true as const, res: r }))
         .catch((err) => ({ ok: false as const, error: err instanceof Error ? err.message : 'Failed to load registry.json' })),
-      fetchJsonFromRemote<unknown>('resources/checksums.json', settings)
+      fetchJsonFromRemote<unknown>('resources/checksums.json', settings, resolvedTag)
         .then((r) => ({ ok: true as const, res: r }))
         .catch((err) => ({ ok: false as const, error: err instanceof Error ? err.message : 'Failed to load checksums.json' })),
       getContentCacheStats(),
@@ -1759,8 +2012,8 @@ export async function checkForUpdates(
 
     const registry = regOutcome.ok ? normalizeRegistry(regOutcome.res.data) : STARTER_REGISTRY;
     const checksums = sumOutcome.ok
-      ? normalizeChecksums(sumOutcome.res.data, registry.data_version)
-      : { data_version: registry.data_version, generated_at: checked_at, files: {} };
+      ? normalizeChecksums(sumOutcome.res.data, registry.data_version || resolvedTag)
+      : { data_version: registry.data_version || resolvedTag, generated_at: checked_at, files: {} };
 
     const changed_files: string[] = [];
     const new_files: string[] = [];
@@ -1784,8 +2037,9 @@ export async function checkForUpdates(
     return {
       checked_at,
       current_data_version: currentDataVersion,
-      latest_data_version: registry.data_version || checksums.data_version || currentDataVersion,
+      latest_data_version: registry.data_version || checksums.data_version || resolvedTag || currentDataVersion,
       latest_app_tag: latestAppRelease?.tag_name,
+      resolved_data_tag: resolvedTag,
       changelog: registry.changelog || '',
       changed_files,
       new_files,
@@ -2115,7 +2369,7 @@ export function buildFlagIssueUrl(params: {
     `### Reference`,
     `- **${params.kind === 'verse' ? 'verse_key' : 'event_id'}**: \`${params.refId}\``,
     `- **data_version**: \`${params.dataVersion}\``,
-    `- **app_version**: \`1.0.0\``,
+    `- **app_version**: \`${CURRENT_APP_VERSION}\``,
     ``,
     `### Description of Typo or Note`,
     `Please describe what needs correction or clarification:`,

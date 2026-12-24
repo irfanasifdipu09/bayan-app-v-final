@@ -1093,7 +1093,7 @@ export const SeerahTimeline: React.FC<SeerahTimelineProps> = ({
     totalSegments > 0 ? Math.min(100, Math.round(((activeSegmentIdx + 1) / totalSegments) * 100)) : 0;
 
   return (
-    <div className="max-w-6xl mx-auto px-4 sm:px-6 pt-5 pb-28 md:pb-20">
+    <div className="max-w-6xl mx-auto px-4 sm:px-6 md:px-14 pt-5 pb-28 md:pb-20">
       {/* Return to Ayah Deep-Link Pill */}
       {returnToAyah && (
         <div className="mb-4 flex items-center justify-center sm:justify-start">
@@ -1430,7 +1430,7 @@ export const SeerahTimeline: React.FC<SeerahTimelineProps> = ({
           </header>
 
           {/* Phone-only interactive sticky Episode + Segment jumper pill */}
-          <div className="md:hidden sticky top-[62px] z-20 flex flex-col items-center mt-4 mb-2">
+          <div className="md:hidden sticky top-[calc(env(safe-area-inset-top,0px)+62px)] z-20 flex flex-col items-center mt-4 mb-2">
             <button
               type="button"
               onClick={() => setMobileSegmentsOpen((v) => !v)}
@@ -1623,7 +1623,7 @@ export const SeerahTimeline: React.FC<SeerahTimelineProps> = ({
             }}
           >
             <div
-              className="flex items-center justify-between px-5 py-4 border-b"
+              className="flex items-center justify-between px-5 py-4 pt-[calc(env(safe-area-inset-top,0px)+1rem)] border-b"
               style={{ borderColor: 'var(--border-hairline)' }}
             >
               <div>

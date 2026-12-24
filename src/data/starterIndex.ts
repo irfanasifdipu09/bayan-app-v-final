@@ -5,8 +5,9 @@ import type {
   SourceRef,
   SurahIndexPayload,
 } from '../types/schema';
+import { CURRENT_APP_VERSION } from '../config/dataConfig';
 
-export const APP_VERSION = '1.0.0';
+export const APP_VERSION = CURRENT_APP_VERSION;
 export const DEFAULT_GITHUB_OWNER = 'irfanasifdipu09';
 export const DEFAULT_GITHUB_REPO = 'Quran-Data';
 export const STARTER_DATA_VERSION = 'starter-2026.01';
