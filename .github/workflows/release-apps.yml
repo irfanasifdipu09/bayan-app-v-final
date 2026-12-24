@@ -2,12 +2,14 @@ name: Build Bayan Android & Windows
 
 on:
   push:
+    branches:
+      - main
     tags:
       - 'app-v*'
   workflow_dispatch:
     inputs:
       release_tag:
-        description: 'Release tag name (e.g. app-v0.1.0-test)'
+        description: 'Release tag name (e.g. dev-latest or app-v1.0.0)'
         required: false
         default: 'dev-latest'
 
@@ -20,24 +22,46 @@ jobs:
     outputs:
       tag: ${{ steps.set-tag.outputs.tag }}
     steps:
+      - uses: actions/checkout@v4
+
       - name: Ensure GitHub Release Exists
         id: set-tag
         env:
           GH_TOKEN: ${{ github.token }}
+          INPUT_TAG: ${{ inputs.release_tag }}
         run: |
-          if [[ "${{ github.ref }}" == refs/tags/app-v* ]]; then
-            TAG="${{ github.ref_name }}"
-            PRERELEASE="false"
+          # 1. Determine Tag Name
+          if [[ "${GITHUB_REF}" =~ ^refs/tags/app-v ]]; then
+            TAG="${GITHUB_REF#refs/tags/}"
+            IS_PRERELEASE="false"
           else
-            TAG="${{ inputs.release_tag || 'dev-latest' }}"
-            PRERELEASE="true"
+            TAG="${INPUT_TAG:-dev-latest}"
+            IS_PRERELEASE="true"
           fi
-          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
-          gh release view "$TAG" --repo "${{ github.repository }}" >/dev/null 2>&1 || \
-            gh release create "$TAG" --repo "${{ github.repository }}" \
-              --title "Bayan $TAG" \
-              --notes "Automated Android & Windows build for $TAG" \
-              $([ "$PRERELEASE" = "true" ] && echo "--prerelease")
+
+          echo "Selected Release Tag: [${TAG}]"
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+
+          # 2. Check if release already exists, or create it targeting current commit
+          if ! gh release view "${TAG}" --repo "${GITHUB_REPOSITORY}" >/dev/null 2>&1; then
+            echo "Release ${TAG} does not exist. Creating..."
+            if [ "${IS_PRERELEASE}" = "true" ]; then
+              gh release create "${TAG}" \
+                --repo "${GITHUB_REPOSITORY}" \
+                --target "${GITHUB_SHA}" \
+                --title "Bayan ${TAG}" \
+                --notes "Automated Android and Windows build for ${TAG}" \
+                --prerelease
+            else
+              gh release create "${TAG}" \
+                --repo "${GITHUB_REPOSITORY}" \
+                --target "${GITHUB_SHA}" \
+                --title "Bayan ${TAG}" \
+                --notes "Release ${TAG}"
+            fi
+          else
+            echo "Release ${TAG} already exists."
+          fi
 
   build-android:
     needs: prepare-release
@@ -54,7 +78,7 @@ jobs:
           distribution: 'temurin'
           java-version: '21'
 
-      - name: Install Android SDK 36 & Build Tools (Pre-installed sdkmanager)
+      - name: Install Android SDK 36 & Build Tools
         run: |
           SDKMANAGER=$(command -v sdkmanager || ls "$ANDROID_HOME"/cmdline-tools/*/bin/sdkmanager | head -n 1)
           echo "Using sdkmanager: $SDKMANAGER"
@@ -78,14 +102,21 @@ jobs:
             sed -i 's/compileSdkVersion = .*/compileSdkVersion = 36/' android/variables.gradle
             sed -i 's/targetSdkVersion = .*/targetSdkVersion = 36/' android/variables.gradle
           fi
-          for res in "mdpi:48x48" "hdpi:72x72" "xhdpi:96x96" "xxhdpi:144x144" "xxxhdpi:192x192"; do
-            dir="android/app/src/main/res/mipmap-${res%%:*}"
-            size="${res#*:}"
-            mkdir -p "$dir"
-            convert public/bayan-logo.png -resize "$size" "$dir/ic_launcher.png"
-            convert public/bayan-logo.png -resize "$size" "$dir/ic_launcher_round.png"
-            convert public/bayan-logo.png -resize "$size" "$dir/ic_launcher_foreground.png"
-          done
+
+      - name: Generate Native Android Icons from Logo
+        run: |
+          CMD_MAGICK=$(command -v magick || command -v convert || true)
+          if [ -n "$CMD_MAGICK" ] && [ -f public/bayan-logo.png ]; then
+            echo "Generating Android launcher icons from public/bayan-logo.png..."
+            for res in "mdpi:48x48" "hdpi:72x72" "xhdpi:96x96" "xxhdpi:144x144" "xxxhdpi:192x192"; do
+              dir="android/app/src/main/res/mipmap-${res%%:*}"
+              size="${res#*:}"
+              mkdir -p "$dir"
+              "$CMD_MAGICK" public/bayan-logo.png -resize "$size" "$dir/ic_launcher.png"
+              "$CMD_MAGICK" public/bayan-logo.png -resize "$size" "$dir/ic_launcher_round.png"
+              "$CMD_MAGICK" public/bayan-logo.png -resize "$size" "$dir/ic_launcher_foreground.png"
+            done
+          fi
 
       - name: Build Android APK
         run: |
@@ -95,7 +126,7 @@ jobs:
           mkdir -p ../release-out
           cp app/build/outputs/apk/debug/app-debug.apk ../release-out/Bayan-android-debug.apk
 
-      - name: Upload APK directly to GitHub Release (0 MB Artifact Quota!)
+      - name: Upload APK directly to GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -121,27 +152,25 @@ jobs:
         run: |
           $ErrorActionPreference = "Stop"
           if (Test-Path package-lock.json) { npm ci --legacy-peer-deps } else { npm install --legacy-peer-deps }
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           npm run build
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Initialize & Build Tauri v2 Windows Installer
         shell: pwsh
         run: |
           $ErrorActionPreference = "Stop"
           npm install --no-save --legacy-peer-deps @tauri-apps/cli@^2 @tauri-apps/api@^2
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           if (-not (Test-Path "src-tauri")) {
             npx tauri init --ci -A "Bayan" -W "Bayan - Al-Quran & Seerah" -D "../dist" -P "http://localhost:5173" --before-dev-command "" --before-build-command ""
             node -e "const fs=require('fs'); const p='src-tauri/tauri.conf.json'; const c=JSON.parse(fs.readFileSync(p,'utf8')); c.identifier='com.irfan.bayan'; fs.writeFileSync(p,JSON.stringify(c,null,2));"
           }
-          npx @tauri-apps/cli@^2 icon public/bayan-logo.png
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          if (Test-Path "public/bayan-logo.png") {
+            npx @tauri-apps/cli@^2 icon public/bayan-logo.png
+          }
           npx tauri build --bundles nsis,msi
           New-Item -ItemType Directory -Force -Path release-out | Out-Null
           Get-ChildItem -Path "src-tauri/target/release/bundle" -Recurse -Include *.exe,*.msi | Copy-Item -Destination release-out/
 
-      - name: Upload Windows Installer directly to GitHub Release (0 MB Artifact Quota!)
+      - name: Upload Windows Installer directly to GitHub Release
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
