@@ -1881,31 +1881,23 @@ export async function fetchAppUpdateInfo(): Promise<AppUpdateInfo | null> {
       if (timeoutId !== null) window.clearTimeout(timeoutId);
     });
 
-    // Gracefully ignore 404 / private repo / rate limit
-    if (!res.ok) return null;
+    if (!res.ok) {
+      throw new Error(`GitHub releases API error (${res.status} ${res.statusText})`);
+    }
 
     const raw = (await res.json()) as unknown;
     if (!Array.isArray(raw)) return null;
 
-    const candidates = raw
-      .filter((r): r is Record<string, unknown> => {
-        if (!r || typeof r !== 'object') return false;
-        const obj = r as Record<string, unknown>;
-        if (obj.draft === true || obj.prerelease === true) return false;
-        const tag = typeof obj.tag_name === 'string' ? obj.tag_name.trim() : '';
-        return /^app-v/i.test(tag);
-      })
-      .sort((a, b) => compareSemVer(String(b.tag_name), String(a.tag_name)));
+    const releases = raw
+      .filter((r): r is Record<string, unknown> => Boolean(r && typeof r === 'object' && typeof (r as Record<string, unknown>).tag_name === 'string'))
+      .sort((a, b) => compareSemVer(String(b.tag_name || '0.0.0'), String(a.tag_name || '0.0.0')));
 
-    const newest = candidates[0];
+    const newest = releases[0];
     if (!newest) return null;
 
     const tagName = String(newest.tag_name).trim();
-    if (compareSemVer(tagName, CURRENT_APP_VERSION) <= 0) {
-      return null;
-    }
+    const isNewer = compareSemVer(tagName, CURRENT_APP_VERSION) > 0 || /dev-latest/i.test(tagName);
 
-    const platform = detectAppPlatform();
     const rawAssets = Array.isArray(newest.assets) ? newest.assets : [];
     const assets = rawAssets.filter(
       (a): a is Record<string, unknown> =>
@@ -1920,31 +1912,30 @@ export async function fetchAppUpdateInfo(): Promise<AppUpdateInfo | null> {
 
     const apkAsset = findAsset(['.apk']);
     const winAsset = findAsset(['.exe', '.msi']);
-    const matchedAsset =
-      platform === 'android'
-        ? apkAsset
-        : platform === 'windows'
-        ? winAsset
-        : apkAsset || winAsset;
 
     const htmlUrl =
       typeof newest.html_url === 'string' && newest.html_url
         ? newest.html_url
-        : 'https://github.com/irfanasifdipu09/Bayan-App/releases';
+        : 'https://github.com/irfanasifdipu09/bayan-app-v-final/releases';
 
     return {
       tag_name: tagName,
-      version: extractSemVerString(tagName),
+      version: extractSemVerString(tagName) || '1.0.0',
       name: typeof newest.name === 'string' && newest.name ? newest.name : tagName,
       body: typeof newest.body === 'string' ? newest.body.trim() : '',
       published_at: typeof newest.published_at === 'string' ? newest.published_at : '',
       html_url: htmlUrl,
-      download_url: matchedAsset ? String(matchedAsset.browser_download_url) : htmlUrl,
-      asset_name: matchedAsset && typeof matchedAsset.name === 'string' ? matchedAsset.name : undefined,
-      platform,
+      download_url: apkAsset ? String(apkAsset.browser_download_url) : winAsset ? String(winAsset.browser_download_url) : htmlUrl,
+      asset_name: apkAsset && typeof apkAsset.name === 'string' ? apkAsset.name : winAsset && typeof winAsset.name === 'string' ? winAsset.name : undefined,
+      android_download_url: apkAsset ? String(apkAsset.browser_download_url) : undefined,
+      windows_download_url: winAsset ? String(winAsset.browser_download_url) : undefined,
+      android_asset_name: apkAsset && typeof apkAsset.name === 'string' ? apkAsset.name : undefined,
+      windows_asset_name: winAsset && typeof winAsset.name === 'string' ? winAsset.name : undefined,
+      platform: detectAppPlatform(),
+      is_newer: isNewer,
     };
-  } catch {
-    return null;
+  } catch (err) {
+    throw err instanceof Error ? err : new Error('Unable to reach GitHub releases.');
   }
 }
 

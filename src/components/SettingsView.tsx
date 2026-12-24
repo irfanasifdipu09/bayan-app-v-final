@@ -36,7 +36,7 @@ import type {
 import { APP_VERSION, DEFAULT_GITHUB_OWNER, DEFAULT_GITHUB_REPO } from '../data/starterIndex';
 import { RECITERS } from '../data/juzData';
 import { DEFAULT_PRAYER_SETTINGS, PRAYER_METHODS } from '../services/prayerService';
-import { DEFAULT_PROXY_URL } from '../config/dataConfig';
+import { DEFAULT_PROXY_URL, CURRENT_APP_VERSION } from '../config/dataConfig';
 import {
   cacheQuickPack,
   checkForUpdates,
@@ -247,18 +247,34 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     }
   };
 
+  const [appUpdateError, setAppUpdateError] = useState<string | null>(null);
+
   const handleCheckUpdates = async () => {
     setChecking(true);
     setSyncNotice(null);
     setSyncIsError(false);
+    setAppUpdateError(null);
     try {
-      const [res, appUpd] = await Promise.all([
+      const [dataOutcome, appOutcome] = await Promise.allSettled([
         checkForUpdates(settings, dataVersion, true),
         fetchAppUpdateInfo(),
       ]);
-      setCheckResult(res);
-      setManualAppUpdate(appUpd);
-      onAppUpdateFound?.(appUpd);
+
+      if (dataOutcome.status === 'fulfilled') {
+        setCheckResult(dataOutcome.value);
+      } else {
+        setSyncIsError(true);
+        setSyncNotice(dataOutcome.reason instanceof Error ? dataOutcome.reason.message : 'Unable to check data updates.');
+      }
+
+      if (appOutcome.status === 'fulfilled') {
+        setManualAppUpdate(appOutcome.value);
+        if (appOutcome.value) {
+          onAppUpdateFound?.(appOutcome.value);
+        }
+      } else {
+        setAppUpdateError(appOutcome.reason instanceof Error ? appOutcome.reason.message : 'Unable to check GitHub app releases.');
+      }
     } catch (err) {
       setSyncIsError(true);
       setSyncNotice(err instanceof Error ? err.message : 'Unable to check for updates.');
@@ -1421,97 +1437,172 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             </div>
           </div>
 
-          {/* App Release Update Card (if newer app-v* exists on GitHub Releases) */}
-          {(manualAppUpdate || latestAppUpdate) && (() => {
-            const upd = manualAppUpdate || latestAppUpdate!;
-            const ctaLabel =
-              upd.platform === 'android'
-                ? 'Download Android APK'
-                : upd.platform === 'windows'
-                ? 'Download Windows Installer'
-                : 'Download Update';
-            return (
-              <div
-                className="rounded-xl border p-5 space-y-3 animate-fade-in"
-                style={{
-                  backgroundColor: 'var(--accent-soft)',
-                  borderColor: 'var(--accent)',
-                }}
-              >
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div className="flex items-center gap-2">
-                    <Sparkles className="w-4 h-4 shrink-0" style={{ color: 'var(--accent)' }} />
-                    <h3 className="text-sm font-semibold" style={{ color: 'var(--text-primary)' }}>
-                      Bayan v{upd.version} Available
-                    </h3>
-                  </div>
-                  <span className="text-[11px] font-medium tabular-nums" style={{ color: 'var(--accent)' }}>
-                    {upd.tag_name}
-                  </span>
-                </div>
-                {upd.body && (
-                  <p
-                    className="font-editorial text-xs sm:text-sm leading-relaxed whitespace-pre-line line-clamp-4"
-                    style={{ color: 'var(--text-secondary)' }}
-                  >
-                    {upd.body}
-                  </p>
-                )}
-                <div className="flex flex-wrap items-center gap-3 pt-1">
-                  <a
-                    href={upd.download_url}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="inline-flex items-center gap-2 px-4 py-2 rounded-lg text-xs font-medium cursor-pointer hover:opacity-90"
-                    style={{ backgroundColor: 'var(--accent)', color: 'var(--accent-contrast)' }}
-                  >
-                    <Download className="w-3.5 h-3.5" />
-                    <span>{ctaLabel}</span>
-                    <ExternalLink className="w-3 h-3 opacity-80" />
-                  </a>
-                  {upd.asset_name && (
-                    <span className="text-[11px]" style={{ color: 'var(--text-muted)' }}>
-                      {upd.asset_name}
-                    </span>
-                  )}
-                </div>
-              </div>
-            );
-          })()}
-
-          {checkResult && (
-            <div
-              className="rounded-xl border p-5 space-y-4 animate-fade-in"
-              style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--border-hairline)' }}
-            >
-              <div className="flex flex-wrap items-baseline justify-between gap-2">
+          {/* Card 1: App Binary Status (bayan-app-v-final) */}
+          <div
+            className="rounded-xl border p-5 space-y-3.5 animate-fade-in"
+            style={{
+              backgroundColor: 'var(--bg-surface)',
+              borderColor: 'var(--border-hairline)',
+            }}
+          >
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <Sparkles className="w-4 h-4 shrink-0" style={{ color: 'var(--accent)' }} />
                 <h3 className="text-sm font-semibold" style={{ color: 'var(--text-primary)' }}>
-                  {checkResult.error
-                    ? 'Update Check Failed'
-                    : checkResult.up_to_date
-                    ? 'Up to Date'
-                    : 'Update Available'}
+                  App Binary Status
                 </h3>
-                <span className="text-[11px] tabular-nums" style={{ color: 'var(--text-muted)' }}>
-                  Latest data: {checkResult.latest_data_version}
-                  {checkResult.resolved_data_tag ? ` (${checkResult.resolved_data_tag})` : ''}
-                </span>
               </div>
+              <span className="text-[11px] font-medium tabular-nums" style={{ color: 'var(--text-muted)' }}>
+                Current v{CURRENT_APP_VERSION}
+              </span>
+            </div>
 
-              {checkResult.error ? (
+            {appUpdateError ? (
+              <div className="space-y-1.5">
+                <p className="text-xs font-medium" style={{ color: 'var(--danger)' }}>
+                  Could not check GitHub releases repository (bayan-app-v-final)
+                </p>
+                <p className="text-xs leading-relaxed" style={{ color: 'var(--text-secondary)' }}>
+                  {appUpdateError}
+                </p>
+              </div>
+            ) : manualAppUpdate || latestAppUpdate ? (() => {
+              const upd = manualAppUpdate || latestAppUpdate!;
+              const hasNewer = upd.is_newer !== false;
+              return (
+                <div
+                  className="rounded-lg border p-4 space-y-3"
+                  style={{
+                    backgroundColor: hasNewer ? 'var(--accent-soft)' : 'var(--bg-canvas)',
+                    borderColor: hasNewer ? 'var(--accent)' : 'var(--border-hairline)',
+                  }}
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="text-xs font-semibold" style={{ color: 'var(--text-primary)' }}>
+                      {hasNewer ? `App Update Available (${upd.tag_name})` : `App is Up to Date (v${CURRENT_APP_VERSION})`}
+                    </span>
+                    {upd.published_at && (
+                      <span className="text-[10.5px] tabular-nums" style={{ color: 'var(--text-muted)' }}>
+                        {new Date(upd.published_at).toLocaleDateString()}
+                      </span>
+                    )}
+                  </div>
+                  {upd.body && (
+                    <p
+                      className="font-editorial text-xs sm:text-sm leading-relaxed whitespace-pre-line line-clamp-4"
+                      style={{ color: 'var(--text-secondary)' }}
+                    >
+                      {upd.body}
+                    </p>
+                  )}
+                  <div className="flex flex-wrap items-center gap-2.5 pt-1">
+                    {upd.android_download_url || (upd.platform === 'android' && upd.download_url) ? (
+                      <a
+                        href={upd.android_download_url || upd.download_url}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg text-xs font-medium cursor-pointer hover:opacity-95"
+                        style={{ backgroundColor: 'var(--accent)', color: 'var(--accent-contrast)' }}
+                      >
+                        <Download className="w-3.5 h-3.5" />
+                        <span>Download Android APK</span>
+                        <ExternalLink className="w-3 h-3 opacity-80" />
+                      </a>
+                    ) : null}
+
+                    {upd.windows_download_url || (upd.platform === 'windows' && upd.download_url) ? (
+                      <a
+                        href={upd.windows_download_url || upd.download_url}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg text-xs font-medium cursor-pointer hover:opacity-95"
+                        style={{ backgroundColor: 'var(--accent)', color: 'var(--accent-contrast)' }}
+                      >
+                        <Download className="w-3.5 h-3.5" />
+                        <span>Download Windows Installer (.exe)</span>
+                        <ExternalLink className="w-3 h-3 opacity-80" />
+                      </a>
+                    ) : null}
+
+                    {!upd.android_download_url && !upd.windows_download_url && (
+                      <a
+                        href={upd.download_url}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg text-xs font-medium cursor-pointer hover:opacity-95"
+                        style={{ backgroundColor: 'var(--accent)', color: 'var(--accent-contrast)' }}
+                      >
+                        <Download className="w-3.5 h-3.5" />
+                        <span>Download {upd.tag_name} Asset</span>
+                        <ExternalLink className="w-3 h-3 opacity-80" />
+                      </a>
+                    )}
+                  </div>
+                </div>
+              );
+            })() : (
+              <div className="flex flex-wrap items-center justify-between gap-3 text-xs py-1">
+                <span style={{ color: 'var(--text-secondary)' }}>
+                  App is Up to Date (v{CURRENT_APP_VERSION})
+                </span>
+                <a
+                  href="https://github.com/irfanasifdipu09/bayan-app-v-final/releases"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-flex items-center gap-1 font-medium hover:underline"
+                  style={{ color: 'var(--accent)' }}
+                >
+                  <span>Re-download current build (.apk / .exe)</span>
+                  <ExternalLink className="w-3 h-3" />
+                </a>
+              </div>
+            )}
+          </div>
+
+          {/* Card 2: Data & Content Status (Quran-Data) */}
+          <div
+            className="rounded-xl border p-5 space-y-3.5 animate-fade-in"
+            style={{
+              backgroundColor: 'var(--bg-surface)',
+              borderColor: 'var(--border-hairline)',
+            }}
+          >
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <HardDrive className="w-4 h-4 shrink-0" style={{ color: 'var(--accent)' }} />
+                <h3 className="text-sm font-semibold" style={{ color: 'var(--text-primary)' }}>
+                  Data &amp; Content Status (Quran-Data)
+                </h3>
+              </div>
+              <span className="text-[11px] tabular-nums" style={{ color: 'var(--text-muted)' }}>
+                {checkResult ? `Latest tag: ${checkResult.resolved_data_tag || checkResult.latest_data_version}` : `Active: ${dataVersion}`}
+              </span>
+            </div>
+
+            {checkResult ? (
+              checkResult.error ? (
                 <p className="text-xs leading-relaxed" style={{ color: 'var(--danger)' }}>
                   {checkResult.error}
                 </p>
               ) : (
-                <>
+                <div className="space-y-3">
+                  <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                    <span className="font-medium" style={{ color: checkResult.up_to_date ? 'var(--text-primary)' : 'var(--accent)' }}>
+                      {checkResult.up_to_date
+                        ? `Data is Up to Date (${checkResult.latest_data_version})`
+                        : `${(checkResult.new_files ?? []).length + (checkResult.changed_files ?? []).length} files updated via delta sync`}
+                    </span>
+                    <span className="tabular-nums" style={{ color: 'var(--text-muted)' }}>
+                      {checkResult.source_label}
+                    </span>
+                  </div>
+
                   {checkResult.changelog && (
-                    <p className="font-editorial text-sm leading-relaxed" style={{ color: 'var(--text-secondary)' }}>
+                    <p className="font-editorial text-xs leading-relaxed" style={{ color: 'var(--text-secondary)' }}>
                       {checkResult.changelog}
                     </p>
                   )}
-                  <div className="text-xs tabular-nums" style={{ color: 'var(--text-muted)' }}>
-                    {(checkResult.new_files ?? []).length} new file(s) · {(checkResult.changed_files ?? []).length} changed file(s) detected via SHA-256 checksums.
-                  </div>
+
                   {((checkResult.new_files ?? []).length > 0 || (checkResult.changed_files ?? []).length > 0) && (
                     <button
                       type="button"
@@ -1521,13 +1612,22 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                       style={{ backgroundColor: 'var(--accent)', color: 'var(--accent-contrast)' }}
                     >
                       <Download className="w-3.5 h-3.5" />
-                      Apply Delta Sync ({(checkResult.new_files ?? []).length + (checkResult.changed_files ?? []).length} files)
+                      <span>Apply Delta Sync ({(checkResult.new_files ?? []).length + (checkResult.changed_files ?? []).length} files)</span>
                     </button>
                   )}
-                </>
-              )}
-            </div>
-          )}
+                </div>
+              )
+            ) : (
+              <div className="flex flex-wrap items-center justify-between gap-3 text-xs py-1">
+                <span style={{ color: 'var(--text-secondary)' }}>
+                  Data Version: <strong style={{ color: 'var(--text-primary)' }}>{dataVersion}</strong>
+                </span>
+                <span style={{ color: 'var(--text-muted)' }}>
+                  Click &ldquo;Check for Updates&rdquo; above to scan for changes.
+                </span>
+              </div>
+            )}
+          </div>
 
           {/* Complete 1-Click Offline Library Sync & Release Rollback */}
           <div

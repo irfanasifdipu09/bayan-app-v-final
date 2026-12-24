@@ -508,7 +508,12 @@ export interface AppUpdateInfo {
   html_url: string;
   download_url: string;
   asset_name?: string;
+  android_download_url?: string;
+  windows_download_url?: string;
+  android_asset_name?: string;
+  windows_asset_name?: string;
   platform: 'android' | 'windows' | 'other';
+  is_newer?: boolean;
 }
 
 export interface UserStateSnapshot {
