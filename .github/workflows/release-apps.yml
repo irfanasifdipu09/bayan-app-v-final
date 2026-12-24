@@ -5,12 +5,42 @@ on:
     tags:
       - 'app-v*'
   workflow_dispatch:
+    inputs:
+      release_tag:
+        description: 'Release tag name (e.g. app-v0.1.0-test)'
+        required: false
+        default: 'dev-latest'
 
 permissions:
   contents: write
 
 jobs:
+  prepare-release:
+    runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.set-tag.outputs.tag }}
+    steps:
+      - name: Ensure GitHub Release Exists
+        id: set-tag
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if [[ "${{ github.ref }}" == refs/tags/app-v* ]]; then
+            TAG="${{ github.ref_name }}"
+            PRERELEASE="false"
+          else
+            TAG="${{ inputs.release_tag || 'dev-latest' }}"
+            PRERELEASE="true"
+          fi
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          gh release view "$TAG" --repo "${{ github.repository }}" >/dev/null 2>&1 || \
+            gh release create "$TAG" --repo "${{ github.repository }}" \
+              --title "Bayan $TAG" \
+              --notes "Automated Android & Windows build for $TAG" \
+              $([ "$PRERELEASE" = "true" ] && echo "--prerelease")
+
   build-android:
+    needs: prepare-release
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -19,26 +49,26 @@ jobs:
         with:
           node-version: '24'
 
-      - uses: actions/setup-java@v5
+      - uses: actions/setup-java@v4
         with:
           distribution: 'temurin'
           java-version: '21'
 
-      - uses: android-actions/setup-android@v3
-
-      - name: Install Android SDK 36 & Build Tools
+      - name: Install Android SDK 36 & Build Tools (Pre-installed sdkmanager)
         run: |
-          yes | sdkmanager --licenses > /dev/null 2>&1 || true
-          yes | sdkmanager "platform-tools" "platforms;android-36" "build-tools;36.0.0"
+          SDKMANAGER=$(command -v sdkmanager || ls "$ANDROID_HOME"/cmdline-tools/*/bin/sdkmanager | head -n 1)
+          echo "Using sdkmanager: $SDKMANAGER"
+          yes | "$SDKMANAGER" --licenses >/dev/null 2>&1 || true
+          "$SDKMANAGER" "platforms;android-36" "build-tools;36.0.0"
 
       - name: Install Web Deps & Build
         run: |
-          if [ -f package-lock.json ]; then npm ci --legacy-peer-deps; else npm install --legacy-peer-deps; fi
+          if [ -f package-lock.json ]; then npm ci; else npm install; fi
           npm run build
 
       - name: Initialize Capacitor 8 Android & Sync
         run: |
-          npm install --no-save --legacy-peer-deps @capacitor/core@^8 @capacitor/cli@^8 @capacitor/android@^8
+          npm install --no-save @capacitor/core@^8 @capacitor/cli@^8 @capacitor/android@^8
           if [ ! -d "android" ]; then
             npx cap add android
           fi
@@ -57,12 +87,17 @@ jobs:
           mkdir -p ../release-out
           cp app/build/outputs/apk/debug/app-debug.apk ../release-out/Bayan-android-debug.apk
 
-      - uses: actions/upload-artifact@v4
-        with:
-          name: bayan-android-apk
-          path: release-out/*.apk
+      - name: Upload APK directly to GitHub Release (0 MB Artifact Quota!)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release upload "${{ needs.prepare-release.outputs.tag }}" \
+            release-out/*.apk \
+            --repo "${{ github.repository }}" \
+            --clobber
 
   build-windows:
+    needs: prepare-release
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
@@ -76,46 +111,25 @@ jobs:
       - name: Install Web Deps & Build
         shell: pwsh
         run: |
-          $ErrorActionPreference = 'Stop'
-          if (Test-Path package-lock.json) { npm ci --legacy-peer-deps } else { npm install --legacy-peer-deps }
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          if (Test-Path package-lock.json) { npm ci } else { npm install }
           npm run build
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Initialize & Build Tauri v2 Windows Installer
         shell: pwsh
         run: |
-          $ErrorActionPreference = 'Stop'
-          npm install --no-save --legacy-peer-deps @tauri-apps/cli@^2 @tauri-apps/api@^2
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          npm install --no-save @tauri-apps/cli@^2 @tauri-apps/api@^2
           if (-not (Test-Path "src-tauri")) {
-            npx tauri init --ci -A "Bayan" -W "Bayan - Al-Quran & Seerah" -D "../dist" -P "http://localhost:5173"
-            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-            node -e "const fs=require('fs'); const p='src-tauri/tauri.conf.json'; const c=JSON.parse(fs.readFileSync(p,'utf8')); c.identifier='com.irfan.bayan'; c.build=c.build||{}; c.build.beforeDevCommand=''; c.build.beforeBuildCommand=''; fs.writeFileSync(p,JSON.stringify(c,null,2));"
-            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            npx tauri init --ci -A "Bayan" -W "Bayan - Al-Quran & Seerah" -D "../dist" -P "http://localhost:5173" --before-dev-command "" --before-build-command ""
+            node -e "const fs=require('fs'); const p='src-tauri/tauri.conf.json'; const c=JSON.parse(fs.readFileSync(p,'utf8')); c.identifier='com.irfan.bayan'; fs.writeFileSync(p,JSON.stringify(c,null,2));"
           }
           npx tauri build --bundles nsis,msi
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           New-Item -ItemType Directory -Force -Path release-out | Out-Null
           Get-ChildItem -Path "src-tauri/target/release/bundle" -Recurse -Include *.exe,*.msi | Copy-Item -Destination release-out/
 
-      - uses: actions/upload-artifact@v4
-        with:
-          name: bayan-windows-installer
-          path: release-out/*
-
-  publish-release:
-    needs: [build-android, build-windows]
-    if: startsWith(github.ref, 'refs/tags/app-v')
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/download-artifact@v4
-        with:
-          path: artifacts
-
-      - uses: softprops/action-gh-release@v2
-        with:
-          generate_release_notes: true
-          files: |
-            artifacts/bayan-android-apk/*
-            artifacts/bayan-windows-installer/*
+      - name: Upload Windows Installer directly to GitHub Release (0 MB Artifact Quota!)
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $files = Get-ChildItem -Path "release-out" -File | ForEach-Object { $_.FullName }
+          gh release upload "${{ needs.prepare-release.outputs.tag }}" @files --repo "${{ github.repository }}" --clobber
