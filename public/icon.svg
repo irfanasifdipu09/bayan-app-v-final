@@ -1,0 +1,11 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
+  <rect width="512" height="512" rx="108" fill="#1E4D3B"/>
+  <rect x="28" y="28" width="456" height="456" rx="84" fill="none" stroke="#D4AF37" stroke-width="6" stroke-opacity="0.45"/>
+  <!-- Calligraphic Arabic ب (Ba') -->
+  <path
+    d="M396 184C401 203 403 224 399 243C393 272 368 294 326 302C291 308 238 311 191 303C151 296 125 277 120 248C117 234 121 219 130 208C136 201 145 205 144 214C141 230 144 242 153 252C167 265 196 270 243 270C292 270 333 265 352 252C366 242 373 225 370 203C369 194 368 186 373 179C378 173 391 174 396 184Z"
+    fill="#FAF7F0"
+  />
+  <!-- Diamond nuqta dot -->
+  <path d="M256 334L286 364L256 394L226 364L256 334Z" fill="#D4AF37"/>
+</svg>

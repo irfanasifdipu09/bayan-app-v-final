@@ -1,0 +1,6 @@
+{
+  "name": "Al-Quran & Seerah Study",
+  "description": "A serene, offline-ready Al-Quran ayah-by-ayah reader with structured Tafsir insights and an interactive Seerah timeline linked directly to revelation moments.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

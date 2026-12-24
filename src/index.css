@@ -1,0 +1,262 @@
+@import "tailwindcss";
+@custom-variant dark (&:where(.dark, .dark *));
+
+:root,
+[data-theme="paper"] {
+  --bg-canvas: #FAF7F0;
+  --bg-surface: #F3EDE0;
+  --bg-elevated: #FFFDF8;
+  --bg-muted: #EBE3D2;
+  --text-primary: #1C1917;
+  --text-secondary: #4A433B;
+  --text-muted: #70665B;
+  --border-hairline: #E2D9C6;
+  --border-strong: #C9BEA7;
+  --accent: #1E4D3B;
+  --accent-hover: #173C2E;
+  --accent-soft: #E5EFEA;
+  --accent-contrast: #FAF7F0;
+  --link-revealed: #1E4D3B;
+  --link-revealed-bg: #E7F0EC;
+  --link-ref: #784C1E;
+  --link-ref-bg: #F4ECE0;
+  --link-discussed: #3A4B63;
+  --link-discussed-bg: #E9EDF2;
+  --danger: #8E2A2A;
+  --danger-bg: #F8ECEC;
+  --font-arabic-default: "Amiri", "Scheherazade New", serif;
+  --font-bengali: "Noto Serif Bengali", "Hind Siliguri", serif;
+  --font-bengali-ui: "Hind Siliguri", "Noto Serif Bengali", sans-serif;
+  --font-editorial: "Lora", Georgia, serif;
+  --font-ui: "Plus Jakarta Sans", system-ui, sans-serif;
+}
+
+[data-theme="sepia"] {
+  --bg-canvas: #F2E9D8;
+  --bg-surface: #E9DEC9;
+  --bg-elevated: #F8F1E4;
+  --bg-muted: #DFD2BA;
+  --text-primary: #2B2016;
+  --text-secondary: #524234;
+  --text-muted: #6E5D4C;
+  --border-hairline: #D4C6AD;
+  --border-strong: #B8A689;
+  --accent: #6E3F1E;
+  --accent-hover: #583116;
+  --accent-soft: #E6D8C5;
+  --accent-contrast: #F8F1E4;
+  --link-revealed: #3B5233;
+  --link-revealed-bg: #DFE4D7;
+  --link-ref: #7A4117;
+  --link-ref-bg: #E9D9C6;
+  --link-discussed: #444C5C;
+  --link-discussed-bg: #DFDFDC;
+  --danger: #862B23;
+  --danger-bg: #EEDBD6;
+}
+
+[data-theme="night"] {
+  --bg-canvas: #111315;
+  --bg-surface: #181B1F;
+  --bg-elevated: #1E2227;
+  --bg-muted: #24292F;
+  --text-primary: #ECE7DC;
+  --text-secondary: #C6BFAF;
+  --text-muted: #989182;
+  --border-hairline: #282D34;
+  --border-strong: #3A414B;
+  --accent: #D4AF37;
+  --accent-hover: #E0BF4F;
+  --accent-soft: #282315;
+  --accent-contrast: #111315;
+  --link-revealed: #D4AF37;
+  --link-revealed-bg: #262216;
+  --link-ref: #C89C70;
+  --link-ref-bg: #261E18;
+  --link-discussed: #8FA8C8;
+  --link-discussed-bg: #1B222C;
+  --danger: #DF7A7A;
+  --danger-bg: #2B1A1A;
+}
+
+@layer base {
+  html {
+    background-color: var(--bg-canvas);
+    color: var(--text-primary);
+    font-family: var(--font-ui);
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+    scroll-behavior: smooth;
+  }
+
+  body {
+    background-color: var(--bg-canvas);
+    color: var(--text-primary);
+    min-height: 100dvh;
+    overflow-x: hidden;
+    transition: background-color 200ms cubic-bezier(0.16, 1, 0.3, 1), color 200ms cubic-bezier(0.16, 1, 0.3, 1);
+  }
+
+  [data-theme="night"] body {
+    letter-spacing: 0.008em;
+  }
+
+  *:focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: 2px;
+  }
+}
+
+.font-editorial {
+  font-family: var(--font-editorial);
+}
+
+.font-ui {
+  font-family: var(--font-ui);
+}
+
+.font-arabic-amiri {
+  font-family: "Amiri", "Scheherazade New", serif;
+}
+
+.font-arabic-scheherazade {
+  font-family: "Scheherazade New", "Amiri", serif;
+}
+
+.font-bengali {
+  font-family: var(--font-bengali);
+}
+
+.font-bengali-ui {
+  font-family: var(--font-bengali-ui);
+}
+
+.pb-safe {
+  padding-bottom: env(safe-area-inset-bottom, 0px);
+}
+
+.pt-safe {
+  padding-top: env(safe-area-inset-top, 0px);
+}
+
+@keyframes fadeIn {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes slideInRight {
+  from {
+    opacity: 0;
+    transform: translateX(18px);
+  }
+  to {
+    opacity: 1;
+    transform: translateX(0);
+  }
+}
+
+@keyframes slideInLeft {
+  from {
+    opacity: 0;
+    transform: translateX(-18px);
+  }
+  to {
+    opacity: 1;
+    transform: translateX(0);
+  }
+}
+
+@keyframes slideUp {
+  from {
+    opacity: 0;
+    transform: translateY(18px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.animate-fade-in {
+  animation: fadeIn 220ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.animate-slide-right {
+  animation: slideInRight 220ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.animate-slide-left {
+  animation: slideInLeft 220ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.animate-slide-up {
+  animation: slideUp 220ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+/* Refined thin scrollbars for drawers and strips */
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  background: var(--border-strong);
+  border-radius: 9999px;
+}
+
+/* Range slider styling respecting active theme */
+input[type="range"].study-slider {
+  -webkit-appearance: none;
+  appearance: none;
+  height: 4px;
+  border-radius: 9999px;
+  background: var(--border-hairline);
+  cursor: pointer;
+}
+
+input[type="range"].study-slider::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 16px;
+  height: 16px;
+  border-radius: 9999px;
+  background: var(--accent);
+  border: 2px solid var(--bg-elevated);
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.18);
+  transition: transform 120ms ease;
+}
+
+input[type="range"].study-slider::-webkit-slider-thumb:hover {
+  transform: scale(1.12);
+}
+
+input[type="range"].study-slider::-moz-range-thumb {
+  width: 16px;
+  height: 16px;
+  border-radius: 9999px;
+  background: var(--accent);
+  border: 2px solid var(--bg-elevated);
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.18);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .animate-fade-in,
+  .animate-slide-right,
+  .animate-slide-left,
+  .animate-slide-up {
+    animation: none;
+  }
+  html {
+    scroll-behavior: auto;
+  }
+}
