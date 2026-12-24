@@ -24,7 +24,7 @@ export const CURRENT_APP_VERSION = '1.0.0';
  * 404 or private-repo responses are ignored gracefully.
  */
 export const APP_RELEASES_URL =
-  'https://api.github.com/repos/irfanasifdipu09/Bayan-App/releases';
+  'https://api.github.com/repos/irfanasifdipu09/bayan-app-v-final/releases';
 
 /**
  * Fallback data release tag if `/releases` cannot be reached when pinnedTag === 'latest'.
