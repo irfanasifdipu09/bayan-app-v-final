@@ -9,7 +9,7 @@ on:
   workflow_dispatch:
     inputs:
       release_tag:
-        description: 'Release tag name (e.g. dev-latest or app-v1.0.0)'
+        description: 'Release tag name (e.g. dev-latest or app-v1.0.1)'
         required: false
         default: 'dev-latest'
 
@@ -30,7 +30,6 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           INPUT_TAG: ${{ inputs.release_tag }}
         run: |
-          # 1. Determine Tag Name
           if [[ "${GITHUB_REF}" =~ ^refs/tags/app-v ]]; then
             TAG="${GITHUB_REF#refs/tags/}"
             IS_PRERELEASE="false"
@@ -42,7 +41,6 @@ jobs:
           echo "Selected Release Tag: [${TAG}]"
           echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
 
-          # 2. Check if release already exists, or create it targeting current commit
           if ! gh release view "${TAG}" --repo "${GITHUB_REPOSITORY}" >/dev/null 2>&1; then
             echo "Release ${TAG} does not exist. Creating..."
             if [ "${IS_PRERELEASE}" = "true" ]; then
@@ -72,13 +70,11 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '24'
-          cache: 'npm'
 
       - uses: actions/setup-java@v4
         with:
           distribution: 'temurin'
           java-version: '21'
-          cache: 'gradle'
 
       - name: Install Android SDK 36 & Build Tools
         run: |
@@ -86,6 +82,17 @@ jobs:
           echo "Using sdkmanager: $SDKMANAGER"
           yes | "$SDKMANAGER" --licenses >/dev/null 2>&1 || true
           "$SDKMANAGER" "platforms;android-36" "build-tools;36.0.0"
+
+      - name: Cache Gradle Dependencies (Prevents Maven 429)
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+          key: ${{ runner.os }}-gradle-cap8-sdk36-${{ hashFiles('package.json', 'package-lock.json') }}
+          restore-keys: |
+            ${{ runner.os }}-gradle-cap8-sdk36-
+            ${{ runner.os }}-gradle-
 
       - name: Install Web Deps & Build
         run: |
@@ -120,11 +127,11 @@ jobs:
             done
           fi
 
-      - name: Build Android APK
+      - name: Build Android APK (with auto-retry)
         run: |
           cd android
           chmod +x gradlew
-          ./gradlew assembleDebug --stacktrace -Dorg.gradle.internal.http.socketTimeout=120000 -Dorg.gradle.internal.http.connectionTimeout=120000
+          ./gradlew assembleDebug --no-daemon || (echo "Transient network error — retrying in 15s..." && sleep 15 && ./gradlew assembleDebug --no-daemon)
           mkdir -p ../release-out
           cp app/build/outputs/apk/debug/app-debug.apk ../release-out/Bayan-android-debug.apk
 
@@ -146,7 +153,6 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '24'
-          cache: 'npm'
 
       - uses: dtolnay/rust-toolchain@stable
 
@@ -155,13 +161,16 @@ jobs:
         run: |
           $ErrorActionPreference = "Stop"
           if (Test-Path package-lock.json) { npm ci --legacy-peer-deps } else { npm install --legacy-peer-deps }
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           npm run build
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Initialize & Build Tauri v2 Windows Installer
         shell: pwsh
         run: |
           $ErrorActionPreference = "Stop"
           npm install --no-save --legacy-peer-deps @tauri-apps/cli@^2 @tauri-apps/api@^2
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           if (-not (Test-Path "src-tauri")) {
             npx tauri init --ci -A "Bayan" -W "Bayan - Al-Quran & Seerah" -D "../dist" -P "http://localhost:5173" --before-dev-command "" --before-build-command ""
             node -e "const fs=require('fs'); const p='src-tauri/tauri.conf.json'; const c=JSON.parse(fs.readFileSync(p,'utf8')); c.identifier='com.irfan.bayan'; fs.writeFileSync(p,JSON.stringify(c,null,2));"
@@ -179,4 +188,5 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           $files = Get-ChildItem -Path "release-out" -File | ForEach-Object { $_.FullName }
+          if (-not $files -or $files.Count -eq 0) { throw "No installer files found in release-out/" }
           gh release upload "${{ needs.prepare-release.outputs.tag }}" @files --repo "${{ github.repository }}" --clobber
