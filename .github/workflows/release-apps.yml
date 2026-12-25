@@ -79,6 +79,38 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      - name: Stamp App Version
+        env:
+          APP_VERSION: ${{ needs.prepare-release.outputs.app_version }}
+        run: |
+          set -euo pipefail
+          export APP_VERSION="${APP_VERSION:-1.0.0}"
+          export VERSION_CODE="$(node -e 'const p=(process.env.APP_VERSION.split("-")[0].split(".").map(x=>parseInt(x,10)||0)); console.log(p[0]*10000+p[1]*100+p[2]);')"
+          node <<'NODE'
+          const fs = require('fs');
+          const version = process.env.APP_VERSION || '1.0.0';
+          const versionCode = parseInt(process.env.VERSION_CODE, 10) || 0;
+
+          for (const file of ['package.json', 'src-tauri/tauri.conf.json']) {
+            const json = JSON.parse(fs.readFileSync(file, 'utf8'));
+            json.version = version;
+            fs.writeFileSync(file, JSON.stringify(json, null, 2) + '\n');
+          }
+
+          let cargo = fs.readFileSync('src-tauri/Cargo.toml', 'utf8');
+          cargo = cargo.replace(/(\[package\][\s\S]*?^version\s*=\s*")[^"]*(")/m, (m, a, b) => a + version + b);
+          fs.writeFileSync('src-tauri/Cargo.toml', cargo);
+
+          let gradle = fs.readFileSync('android/app/build.gradle', 'utf8');
+          gradle = gradle.replace(/^(\s*versionCode\s+)\d+/m, '$1' + versionCode);
+          gradle = gradle.replace(/^(\s*versionName\s+")[^"]*(")/m, '$1' + version + '$2');
+          fs.writeFileSync('android/app/build.gradle', gradle);
+
+          console.log('Stamped version=' + version + ' versionCode=' + versionCode);
+          NODE
+          grep -n 'version' package.json src-tauri/tauri.conf.json android/app/build.gradle | head -n 10
+          grep -n '^version' src-tauri/Cargo.toml
+
       - uses: actions/setup-node@v4
         with:
           node-version: '24'
@@ -146,19 +178,49 @@ jobs:
             done
           fi
 
-      - name: Build Android APK (with auto-retry)
+      - name: Prepare Android Release Keystore
+        id: keystore
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
         run: |
+          if [ -n "${ANDROID_KEYSTORE_BASE64}" ]; then
+            echo "$ANDROID_KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/bayan-release.jks"
+            echo "has_keystore=true" >> "$GITHUB_OUTPUT"
+            echo "keystore_path=$RUNNER_TEMP/bayan-release.jks" >> "$GITHUB_OUTPUT"
+            echo "Decoded release keystore to $RUNNER_TEMP/bayan-release.jks"
+          else
+            echo "has_keystore=false" >> "$GITHUB_OUTPUT"
+            echo "::warning::ANDROID_KEYSTORE_BASE64 is not set. Falling back to unsigned debug APK."
+          fi
+
+      - name: Build Android APK (with auto-retry)
+        env:
+          HAS_KEYSTORE: ${{ steps.keystore.outputs.has_keystore }}
+          ANDROID_KEYSTORE_PATH: ${{ steps.keystore.outputs.keystore_path }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
           cd android
           chmod +x gradlew
-          ./gradlew assembleDebug --no-daemon || (echo "Transient network error — retrying in 15s..." && sleep 15 && ./gradlew assembleDebug --no-daemon)
-          cp app/build/outputs/apk/debug/app-debug.apk ../release-out/Bayan-android-debug.apk
+          if [ "${HAS_KEYSTORE:-false}" = "true" ]; then
+            GRADLE_TASK="assembleRelease"
+            APK_SRC="app/build/outputs/apk/release/app-release.apk"
+          else
+            GRADLE_TASK="assembleDebug"
+            APK_SRC="app/build/outputs/apk/debug/app-debug.apk"
+          fi
+          ./gradlew "$GRADLE_TASK" --no-daemon || (echo "Transient network error — retrying in 15s..." && sleep 15 && ./gradlew "$GRADLE_TASK" --no-daemon)
+          cp "$APK_SRC" ../release-out/Bayan-android.apk
+          ls -lh ../release-out/Bayan-android.apk
 
       - name: Upload APK & OTA Bundle directly to GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           gh release upload "${{ needs.prepare-release.outputs.tag }}" \
-            release-out/Bayan-android-debug.apk \
+            release-out/Bayan-android.apk \
             release-out/bayan-web-bundle.zip \
             --repo "${{ github.repository }}" \
             --clobber
@@ -168,6 +230,28 @@ jobs:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
+
+      - name: Stamp App Version
+        shell: pwsh
+        env:
+          APP_VERSION: ${{ needs.prepare-release.outputs.app_version }}
+        run: |
+          $ErrorActionPreference = "Stop"
+          if ([string]::IsNullOrWhiteSpace($env:APP_VERSION)) { $env:APP_VERSION = "1.0.0" }
+          @'
+          const fs = require('fs');
+          const version = process.env.APP_VERSION || '1.0.0';
+          for (const file of ['package.json', 'src-tauri/tauri.conf.json']) {
+            const json = JSON.parse(fs.readFileSync(file, 'utf8'));
+            json.version = version;
+            fs.writeFileSync(file, JSON.stringify(json, null, 2) + '\n');
+          }
+          let cargo = fs.readFileSync('src-tauri/Cargo.toml', 'utf8');
+          cargo = cargo.replace(/(\[package\][\s\S]*?^version\s*=\s*")[^"]*(")/m, (m, a, b) => a + version + b);
+          fs.writeFileSync('src-tauri/Cargo.toml', cargo);
+          console.log('Stamped version=' + version);
+          '@ | node -
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - uses: actions/setup-node@v4
         with:
@@ -277,7 +361,7 @@ jobs:
           releaseName: Bayan ${{ needs.prepare-release.outputs.tag }}
           releaseBody: Automated signed Bayan release for ${{ needs.prepare-release.outputs.tag }}.
           releaseDraft: false
-          prerelease: ${{ needs.prepare-release.outputs.prerelease == 'true' }}
+          prerelease: ${{ !startsWith(needs.prepare-release.outputs.tag, 'app-v') && needs.prepare-release.outputs.prerelease == 'true' }}
           uploadUpdaterJson: true
           updaterJsonPreferNsis: true
           args: --bundles nsis
