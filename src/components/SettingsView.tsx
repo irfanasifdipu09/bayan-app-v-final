@@ -1382,7 +1382,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               style={{ backgroundColor: 'var(--accent)', color: 'var(--accent-contrast)' }}
             >
               <RefreshCw className={`w-3.5 h-3.5 ${checking ? 'animate-spin' : ''}`} />
-              {checking ? 'Checking…' : 'Check for Updates'}
+              {checking ? 'Checking for app and data updates...' : 'Check for Updates'}
             </button>
           </div>
 
@@ -1505,7 +1505,10 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                         style={{ backgroundColor: 'var(--accent)', color: 'var(--accent-contrast)' }}
                       >
                         <Download className="w-3.5 h-3.5" />
-                        <span>Download Android APK</span>
+                        <span>
+                          Download Android APK
+                          {upd.android_asset_size ? ` (${formatBytes(upd.android_asset_size)})` : ''}
+                        </span>
                         <ExternalLink className="w-3 h-3 opacity-80" />
                       </a>
                     ) : null}
@@ -1519,7 +1522,10 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                         style={{ backgroundColor: 'var(--accent)', color: 'var(--accent-contrast)' }}
                       >
                         <Download className="w-3.5 h-3.5" />
-                        <span>Download Windows Installer (.exe)</span>
+                        <span>
+                          Download Windows Installer (.exe)
+                          {upd.windows_asset_size ? ` (${formatBytes(upd.windows_asset_size)})` : ''}
+                        </span>
                         <ExternalLink className="w-3 h-3 opacity-80" />
                       </a>
                     ) : null}
@@ -1538,6 +1544,18 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                       </a>
                     )}
                   </div>
+                  {!hasNewer && (
+                    <a
+                      href={upd.html_url || 'https://github.com/irfanasifdipu09/bayan-app-v-final/releases'}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="inline-flex items-center gap-1 text-[11px] font-medium hover:underline"
+                      style={{ color: 'var(--accent)' }}
+                    >
+                      <span>Re-download current build (.apk / .exe)</span>
+                      <ExternalLink className="w-3 h-3" />
+                    </a>
+                  )}
                 </div>
               );
             })() : (

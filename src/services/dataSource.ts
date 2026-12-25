@@ -1911,7 +1911,7 @@ export async function fetchAppUpdateInfo(): Promise<AppUpdateInfo | null> {
       });
 
     const apkAsset = findAsset(['.apk']);
-    const winAsset = findAsset(['.exe', '.msi']);
+    const winAsset = findAsset(['.exe']) || findAsset(['.msi']);
 
     const htmlUrl =
       typeof newest.html_url === 'string' && newest.html_url
@@ -1931,6 +1931,8 @@ export async function fetchAppUpdateInfo(): Promise<AppUpdateInfo | null> {
       windows_download_url: winAsset ? String(winAsset.browser_download_url) : undefined,
       android_asset_name: apkAsset && typeof apkAsset.name === 'string' ? apkAsset.name : undefined,
       windows_asset_name: winAsset && typeof winAsset.name === 'string' ? winAsset.name : undefined,
+      android_asset_size: apkAsset && typeof apkAsset.size === 'number' ? apkAsset.size : undefined,
+      windows_asset_size: winAsset && typeof winAsset.size === 'number' ? winAsset.size : undefined,
       platform: detectAppPlatform(),
       is_newer: isNewer,
     };

@@ -512,6 +512,8 @@ export interface AppUpdateInfo {
   windows_download_url?: string;
   android_asset_name?: string;
   windows_asset_name?: string;
+  android_asset_size?: number;
+  windows_asset_size?: number;
   platform: 'android' | 'windows' | 'other';
   is_newer?: boolean;
 }

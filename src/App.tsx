@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { BookOpen, Clock, Bookmark, Settings, Menu, Loader2, Home, ScrollText, Download, ExternalLink, X, Check } from 'lucide-react';
+import { BookOpen, Clock, Bookmark, Settings, Menu, Loader2, Home, ScrollText, Download, ExternalLink, X, Check, RefreshCw } from 'lucide-react';
 import type {
   AppSettings,
   AppSurahData,
@@ -47,6 +47,7 @@ import {
   shouldRunAutoUpdateCheck,
   writePersistedSourceConfig,
 } from './services/dataSource';
+import { notifyOtaAppReady, checkForOtaUpdate, downloadAndPrepareOtaUpdate, applyAndRestart, type OtaUpdateInfo } from './services/otaUpdater';
 import { getUserState, setUserState } from './services/db';
 import { DEFAULT_SETTINGS, recordAyahRead, updateReadingStreak } from './utils/study';
 import { DEFAULT_PRAYER_SETTINGS } from './services/prayerService';
@@ -70,7 +71,7 @@ import {
   normalizeBookmarksWithFolders,
 } from './utils/bookmarkStore';
 
-import { DEFAULT_PROXY_PASSCODE, DEFAULT_PROXY_URL } from './config/dataConfig';
+import { DEFAULT_PROXY_PASSCODE, DEFAULT_PROXY_URL, CURRENT_APP_VERSION } from './config/dataConfig';
 
 function getInitialSettings(): AppSettings {
   const persisted = readPersistedSourceConfig();
@@ -168,6 +169,9 @@ function StudyApp() {
 
   // Auto-update banner & silent delta sync toast
   const [appUpdate, setAppUpdate] = useState<AppUpdateInfo | null>(null);
+  const [otaUpdateReady, setOtaUpdateReady] = useState<OtaUpdateInfo | null>(null);
+  const [pendingOtaBundle, setPendingOtaBundle] = useState<unknown | null>(null);
+  const [otaInstalling, setOtaInstalling] = useState(false);
   const [dismissedAppUpdateTag, setDismissedAppUpdateTag] = useState<string | null>(() => {
     try {
       return localStorage.getItem('qs_dismissed_app_update_v1');
@@ -428,6 +432,11 @@ function StudyApp() {
     settings.proxy_url,
   ]);
 
+  // Notify Capacitor that current app version is successfully booted on startup
+  useEffect(() => {
+    notifyOtaAppReady();
+  }, []);
+
   // Launch auto-update engine (throttled once every 6 hours, never touches user_state)
   useEffect(() => {
     if (!hydrated) return;
@@ -445,8 +454,9 @@ function StudyApp() {
     let cancelled = false;
     (async () => {
       try {
-        const [appRes, dataRes] = await Promise.allSettled([
+        const [appRes, otaRes, dataRes] = await Promise.allSettled([
           fetchAppUpdateInfo(),
+          checkForOtaUpdate(CURRENT_APP_VERSION),
           settings.data_source_mode !== 'starter'
             ? checkForUpdates(settings, dataVersion, true)
             : Promise.resolve(null),
@@ -454,8 +464,21 @@ function StudyApp() {
 
         if (cancelled) return;
 
-        if (appRes.status === 'fulfilled' && appRes.value) {
+        if (appRes.status === 'fulfilled' && appRes.value && appRes.value.is_newer !== false) {
           setAppUpdate(appRes.value);
+        }
+        if (otaRes.status === 'fulfilled' && otaRes.value && otaRes.value.available) {
+          // If Android bundle, auto-download silently in background ready for instant restart
+          if (otaRes.value.platform === 'android' && otaRes.value.assetType === 'bundle') {
+            downloadAndPrepareOtaUpdate(otaRes.value).then((bundle) => {
+              if (!cancelled && bundle) {
+                setPendingOtaBundle(bundle);
+                setOtaUpdateReady(otaRes.value);
+              }
+            }).catch(() => {});
+          } else {
+            setOtaUpdateReady(otaRes.value);
+          }
         }
 
         if (
@@ -1413,8 +1436,77 @@ function StudyApp() {
         </div>
       </header>
 
+      {/* OTA Update Ready · Restart Now Banner */}
+      {otaUpdateReady && (
+        <div
+          className="border-b px-4 sm:px-6 py-2.5 animate-fade-in"
+          style={{
+            backgroundColor: 'var(--accent-soft)',
+            borderColor: 'var(--border-hairline)',
+          }}
+          role="region"
+          aria-label="OTA update ready"
+        >
+          <div className="max-w-6xl mx-auto flex flex-wrap items-center justify-between gap-3">
+            <div className="min-w-0 flex-1">
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="text-xs font-semibold" style={{ color: 'var(--accent)' }}>
+                  Update v{otaUpdateReady.version} Ready · Restart Now
+                </span>
+                {otaUpdateReady.notes && (
+                  <span
+                    className="text-xs truncate max-w-xl"
+                    style={{ color: 'var(--text-secondary)' }}
+                  >
+                    {otaUpdateReady.notes.replace(/\s+/g, ' ').trim()}
+                  </span>
+                )}
+              </div>
+            </div>
+            <div className="flex items-center gap-2 shrink-0">
+              <button
+                type="button"
+                onClick={async () => {
+                  setOtaInstalling(true);
+                  try {
+                    let bundle = pendingOtaBundle;
+                    if (!bundle && otaUpdateReady.platform === 'android' && otaUpdateReady.assetType === 'bundle') {
+                      bundle = await downloadAndPrepareOtaUpdate(otaUpdateReady);
+                    } else if (otaUpdateReady.tauriUpdateHandle) {
+                      await downloadAndPrepareOtaUpdate(otaUpdateReady);
+                    }
+                    await applyAndRestart(bundle);
+                  } catch {
+                    setOtaInstalling(false);
+                  }
+                }}
+                disabled={otaInstalling}
+                className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg text-xs font-medium cursor-pointer hover:opacity-90 disabled:opacity-60"
+                style={{
+                  backgroundColor: 'var(--accent)',
+                  color: 'var(--accent-contrast)',
+                }}
+              >
+                {otaInstalling ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <RefreshCw className="w-3.5 h-3.5" />}
+                <span>{otaInstalling ? 'Installing & Restarting…' : 'Restart Now'}</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setOtaUpdateReady(null)}
+                className="p-1.5 rounded-lg hover:opacity-80 cursor-pointer"
+                style={{ color: 'var(--text-muted)' }}
+                aria-label="Dismiss OTA banner"
+                title="Dismiss"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
       {/* Sleek App Release Update Banner */}
-      {appUpdate && appUpdate.tag_name !== dismissedAppUpdateTag && (
+      {appUpdate && appUpdate.is_newer !== false && appUpdate.tag_name !== dismissedAppUpdateTag && (
         <div
           className="border-b px-4 sm:px-6 py-2.5 animate-fade-in"
           style={{
