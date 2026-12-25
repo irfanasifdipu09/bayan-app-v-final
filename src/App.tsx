@@ -1338,13 +1338,13 @@ function StudyApp() {
     >
       {/* Top Bar Contract: [Brand Wordmark] — [4 clean nav links] — [1 primary action] */}
       <header
-        className="sticky top-0 z-30 border-b backdrop-blur-md transition-colors pt-safe"
+        className="sticky top-0 z-40 border-b backdrop-blur-md transition-colors pt-safe pl-safe pr-safe"
         style={{
-          backgroundColor: 'color-mix(in srgb, var(--bg-canvas) 90%, transparent)',
+          backgroundColor: 'color-mix(in srgb, var(--bg-canvas) 94%, transparent)',
           borderColor: 'var(--border-hairline)',
         }}
       >
-        <div className="max-w-6xl mx-auto h-14 px-3 sm:px-6 flex items-center justify-between gap-2 md:gap-4 lg:gap-6">
+        <div className="app-header-row max-w-6xl mx-auto h-14 px-3 sm:px-6 flex items-center justify-between gap-2 md:gap-4 lg:gap-6">
           {/* Zone 1: Bayan Logo + Wordmark */}
           <button
             type="button"
@@ -1759,13 +1759,13 @@ function StudyApp() {
       {/* Mobile Bottom Tab Bar (56px height, total mobile sticky = 56+56=112px < 15% cap on 812px screens) */}
       <nav
         aria-label="Mobile navigation"
-        className="md:hidden fixed bottom-0 left-0 right-0 z-30 border-t backdrop-blur-md pb-safe"
+        className="md:hidden fixed bottom-0 left-0 right-0 z-40 border-t backdrop-blur-md pb-safe pl-safe pr-safe"
         style={{
           backgroundColor: 'color-mix(in srgb, var(--bg-canvas) 94%, transparent)',
           borderColor: 'var(--border-hairline)',
         }}
       >
-        <div className="grid grid-cols-5 h-14">
+        <div className="app-mobile-nav-row grid grid-cols-5 h-14">
           {navItems.map((item) => {
             const Icon = item.icon;
             const active = view === item.id;

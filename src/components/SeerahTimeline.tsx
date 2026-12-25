@@ -34,7 +34,6 @@ import type {
 import { getRelationMeta } from '../utils/study';
 import { buildFlagIssueUrl } from '../services/dataSource';
 import { OrnamentDivider } from './OrnamentDivider';
-import { FloatingRightRail } from './FloatingRightRail';
 import { SeerahJourneyMap } from './SeerahJourneyMap';
 import type { SeerahMapSnapshot } from '../utils/seerahGeo';
 
@@ -1026,10 +1025,10 @@ export const SeerahTimeline: React.FC<SeerahTimelineProps> = ({
     [episodes, onSelectEvent]
   );
 
-  // Keyboard ← / → moves between Episodes
+  // Keyboard ← / → moves between Episodes (strictly in Reader view so Map arrows control waypoints)
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
-      if (drawerOpen || episodes.length === 0) return;
+      if (seerahView !== 'reader' || drawerOpen || episodes.length === 0) return;
       const target = e.target as HTMLElement | null;
       if (
         target &&
@@ -1045,7 +1044,7 @@ export const SeerahTimeline: React.FC<SeerahTimelineProps> = ({
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [drawerOpen, episodes.length, activeEpisodeIdx, goToEpisode]);
+  }, [seerahView, drawerOpen, episodes.length, activeEpisodeIdx, goToEpisode]);
 
   // Escape closes drawer
   useEffect(() => {
@@ -1195,191 +1194,218 @@ export const SeerahTimeline: React.FC<SeerahTimelineProps> = ({
     currentEpisode?.episodeNumber !== undefined &&
     completedEpisodesSet.has(String(currentEpisode.episodeNumber));
 
-  return (
-    <div className="max-w-6xl mx-auto px-4 sm:px-6 md:px-14 pt-5 pb-28 md:pb-20">
-      {/* Return to Ayah Deep-Link Pill */}
-      {returnToAyah && (
-        <div className="mb-4 flex items-center justify-center sm:justify-start">
+  const returnToAyahPill = returnToAyah ? (
+    <button
+      type="button"
+      onClick={() => onReturnToAyah(returnToAyah)}
+      className="inline-flex items-center gap-2 px-3 py-1.5 rounded-full border text-xs font-medium transition-opacity hover:opacity-85 cursor-pointer"
+      style={{
+        backgroundColor: 'var(--accent-soft)',
+        borderColor: 'var(--accent)',
+        color: 'var(--accent)',
+      }}
+    >
+      <ArrowLeft className="w-3.5 h-3.5 shrink-0" />
+      <span>
+        Back to Ayah {returnToAyah.verseKey}
+        {returnToAyah.surahName ? ` (${returnToAyah.surahName})` : ''}
+      </span>
+    </button>
+  ) : null;
+
+  const viewSwitcherNode = (
+    <div
+      className="inline-flex items-center gap-0.5 p-0.5 rounded-xl border max-w-full overflow-x-auto no-scrollbar shrink-0"
+      style={{
+        backgroundColor: 'var(--bg-surface)',
+        borderColor: 'var(--border-hairline)',
+      }}
+      role="tablist"
+      aria-label="Seerah view mode"
+    >
+      {(
+        [
+          { id: 'map', label: 'Journey Map', shortLabel: 'Map', Icon: Compass },
+          { id: 'reader', label: 'Episode Reader', shortLabel: 'Reader', Icon: Layers },
+          { id: 'index', label: 'Timeline Index', shortLabel: 'Index', Icon: ListTree },
+        ] as const
+      ).map(({ id, label, shortLabel, Icon }) => {
+        const active = seerahView === id;
+        return (
           <button
+            key={id}
             type="button"
-            onClick={() => onReturnToAyah(returnToAyah)}
-            className="inline-flex items-center gap-2 px-3.5 py-2 rounded-full border text-xs font-medium transition-opacity hover:opacity-85 cursor-pointer"
+            role="tab"
+            aria-selected={active}
+            onClick={() => {
+              if (id === 'map') {
+                setReturnToMapSnapshot(null);
+              }
+              setSeerahView(id);
+            }}
+            className="inline-flex items-center gap-1.5 px-2.5 sm:px-3 py-1.5 rounded-lg text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer"
             style={{
-              backgroundColor: 'var(--accent-soft)',
-              borderColor: 'var(--accent)',
-              color: 'var(--accent)',
+              backgroundColor: active ? 'var(--bg-elevated)' : 'transparent',
+              color: active ? 'var(--accent)' : 'var(--text-muted)',
+              boxShadow: active ? '0 1px 2px rgba(0,0,0,0.06)' : 'none',
             }}
           >
-            <ArrowLeft className="w-3.5 h-3.5" />
-            <span>
-              Back to Ayah {returnToAyah.verseKey}
-              {returnToAyah.surahName ? ` (${returnToAyah.surahName})` : ''}
-            </span>
+            <Icon className="w-3.5 h-3.5 shrink-0" />
+            <span className="hidden sm:inline">{label}</span>
+            <span className="sm:hidden">{shortLabel}</span>
           </button>
-        </div>
-      )}
+        );
+      })}
+    </div>
+  );
 
-      {/* Top Navigation Switcher: [ Journey Map | Episode Reader | Timeline Index ] + Language Toggle */}
-      <div className="flex flex-wrap items-center justify-between gap-3 mb-5">
-        <div
-          className="inline-flex items-center gap-0.5 p-1 rounded-xl border max-w-full overflow-x-auto"
-          style={{
-            backgroundColor: 'var(--bg-surface)',
-            borderColor: 'var(--border-hairline)',
-          }}
-          role="tablist"
-          aria-label="Seerah view mode"
-        >
-          {(
-            [
-              { id: 'map', label: 'Journey Map', Icon: Compass },
-              { id: 'reader', label: 'Episode Reader', Icon: Layers },
-              { id: 'index', label: 'Timeline Index', Icon: ListTree },
-            ] as const
-          ).map(({ id, label, Icon }) => {
-            const active = seerahView === id;
-            return (
-              <button
-                key={id}
-                type="button"
-                role="tab"
-                aria-selected={active}
-                onClick={() => {
-                  if (id === 'map') {
-                    setReturnToMapSnapshot(null);
-                  }
-                  setSeerahView(id);
-                }}
-                className="inline-flex items-center gap-1.5 px-3 sm:px-3.5 py-1.5 rounded-lg text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-                style={{
-                  backgroundColor: active ? 'var(--bg-elevated)' : 'transparent',
-                  color: active ? 'var(--accent)' : 'var(--text-muted)',
-                  boxShadow: active ? '0 1px 2px rgba(0,0,0,0.06)' : 'none',
-                }}
-              >
-                <Icon className="w-3.5 h-3.5" />
-                <span>{label}</span>
-              </button>
-            );
-          })}
-        </div>
-
-        <div className="flex items-center gap-2 ml-auto">
-          {seerahView === 'reader' && (
-            <button
-              type="button"
-              onClick={() => setDrawerOpen(true)}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border text-xs font-medium transition-opacity hover:opacity-85 cursor-pointer"
-              style={{
-                backgroundColor: 'var(--bg-elevated)',
-                borderColor: 'var(--border-strong)',
-                color: 'var(--accent)',
-              }}
-            >
-              <ListTree className="w-3.5 h-3.5" />
-              <span className="tabular-nums">
-                {totalEpisodes} {isStarter ? 'Starter' : 'Ep'}
-              </span>
-            </button>
-          )}
-
-          {/* EN / বাংলা / Both Summary Toggle */}
-          <div
-            className="flex items-center gap-0.5 p-0.5 rounded-lg border"
+  const langToggleNode = (
+    <div
+      className="flex items-center gap-0.5 p-0.5 rounded-lg border shrink-0"
+      style={{
+        backgroundColor: 'var(--bg-surface)',
+        borderColor: 'var(--border-hairline)',
+      }}
+      role="group"
+      aria-label="Seerah summary language"
+    >
+      {(
+        [
+          ['en', 'EN'],
+          ['bn', 'বাংলা'],
+          ['both', 'Both'],
+        ] as const
+      ).map(([mode, label]) => {
+        const active = summaryMode === mode;
+        return (
+          <button
+            key={mode}
+            type="button"
+            onClick={() => onChangeSeerahLang(mode)}
+            className="px-2.5 py-1 rounded-md text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer"
             style={{
-              backgroundColor: 'var(--bg-surface)',
-              borderColor: 'var(--border-hairline)',
+              backgroundColor: active ? 'var(--bg-elevated)' : 'transparent',
+              color: active ? 'var(--text-primary)' : 'var(--text-muted)',
+              boxShadow: active ? '0 1px 2px rgba(0,0,0,0.06)' : 'none',
             }}
-            role="group"
-            aria-label="Seerah summary language"
           >
-            {(
-              [
-                ['en', 'EN'],
-                ['bn', 'বাংলা'],
-                ['both', 'Both'],
-              ] as const
-            ).map(([mode, label]) => {
-              const active = summaryMode === mode;
-              return (
-                <button
-                  key={mode}
-                  type="button"
-                  onClick={() => onChangeSeerahLang(mode)}
-                  className="px-2.5 py-1 rounded-md text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-                  style={{
-                    backgroundColor: active ? 'var(--bg-elevated)' : 'transparent',
-                    color: active ? 'var(--text-primary)' : 'var(--text-muted)',
-                    boxShadow: active ? '0 1px 2px rgba(0,0,0,0.06)' : 'none',
-                  }}
-                >
-                  {label}
-                </button>
-              );
-            })}
-          </div>
+            {label}
+          </button>
+        );
+      })}
+    </div>
+  );
+
+  const errorBannerNode = error ? (
+    <div
+      className="rounded-xl border p-4 flex flex-wrap items-start justify-between gap-3"
+      style={{
+        borderColor: 'var(--danger)',
+        backgroundColor: 'var(--bg-elevated)',
+      }}
+      role="alert"
+    >
+      <div className="flex items-start gap-2.5 min-w-0">
+        <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" style={{ color: 'var(--danger)' }} />
+        <div className="text-xs leading-relaxed">
+          <p className="font-semibold" style={{ color: 'var(--danger)' }}>
+            Could not load full Seerah timeline (seerah/seerah_timeline.json)
+          </p>
+          <p className="mt-1" style={{ color: 'var(--text-secondary)' }}>
+            {error}
+          </p>
         </div>
       </div>
-
-      {/* Error Banner */}
-      {error && (
-        <div
-          className="mb-6 rounded-xl border p-4 flex flex-wrap items-start justify-between gap-3"
+      {onRetry && (
+        <button
+          type="button"
+          onClick={onRetry}
+          className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border text-xs font-medium cursor-pointer shrink-0"
           style={{
-            borderColor: 'var(--danger)',
-            backgroundColor: 'var(--bg-elevated)',
+            borderColor: 'var(--border-strong)',
+            color: 'var(--text-primary)',
+            backgroundColor: 'var(--bg-canvas)',
           }}
-          role="alert"
         >
-          <div className="flex items-start gap-2.5 min-w-0">
-            <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" style={{ color: 'var(--danger)' }} />
-            <div className="text-xs leading-relaxed">
-              <p className="font-semibold" style={{ color: 'var(--danger)' }}>
-                Could not load full Seerah timeline (seerah/seerah_timeline.json)
-              </p>
-              <p className="mt-1" style={{ color: 'var(--text-secondary)' }}>
-                {error}
-              </p>
+          <RefreshCw className="w-3.5 h-3.5" />
+          Retry
+        </button>
+      )}
+    </div>
+  ) : null;
+
+  return (
+    <div
+      className={
+        seerahView === 'map'
+          ? 'w-full'
+          : 'seerah-reader-wrap max-w-[1440px] mx-auto px-4 sm:px-6 lg:px-8 xl:px-10 pt-4 pb-28 lg:pb-20'
+      }
+    >
+      {/* VIEW 1: FULL-BLEED RESPONSIVE ARABIA JOURNEY MAP (DEFAULT) */}
+      {seerahView === 'map' ? (
+        <>
+          {errorBannerNode && <div className="p-3 sm:p-4">{errorBannerNode}</div>}
+          <SeerahJourneyMap
+            events={safeEvents}
+            seerahIndex={index}
+            seerahProgress={seerahProgress}
+            theme={settings.theme}
+            loading={loading}
+            initialSnapshot={savedMapSnapshot}
+            viewSwitcher={viewSwitcherNode}
+            langToggle={langToggleNode}
+            returnToAyahPill={returnToAyahPill}
+            onSnapshotChange={setSavedMapSnapshot}
+            onOpenEpisodeReader={openEpisodeFromMap}
+            onToggleEpisodeComplete={onToggleEpisodeComplete}
+            onToggleEventComplete={onToggleEventComplete}
+            onJumpToVerse={(surah, ayah) => {
+              const firstEv = safeEvents[0];
+              if (firstEv) {
+                onJumpToVerse(surah, ayah, firstEv);
+              }
+            }}
+          />
+        </>
+      ) : (
+        <>
+          {/* Return to Ayah Deep-Link Pill */}
+          {returnToAyahPill && (
+            <div className="mb-3.5 flex items-center justify-center sm:justify-start">
+              {returnToAyahPill}
+            </div>
+          )}
+
+          {/* Top Navigation Switcher: [ Journey Map | Episode Reader | Timeline Index ] + Language Toggle */}
+          <div className="flex flex-wrap items-center justify-between gap-2.5 mb-4 lg:mb-6">
+            {viewSwitcherNode}
+
+            <div className="flex items-center gap-2 ml-auto">
+              {seerahView === 'reader' && (
+                <button
+                  type="button"
+                  onClick={() => setDrawerOpen(true)}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border text-xs font-medium transition-opacity hover:opacity-85 cursor-pointer"
+                  style={{
+                    backgroundColor: 'var(--bg-elevated)',
+                    borderColor: 'var(--border-strong)',
+                    color: 'var(--accent)',
+                  }}
+                >
+                  <ListTree className="w-3.5 h-3.5" />
+                  <span className="tabular-nums">
+                    {totalEpisodes} {isStarter ? 'Starter' : 'Ep'}
+                  </span>
+                </button>
+              )}
+
+              {langToggleNode}
             </div>
           </div>
-          {onRetry && (
-            <button
-              type="button"
-              onClick={onRetry}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border text-xs font-medium cursor-pointer shrink-0"
-              style={{
-                borderColor: 'var(--border-strong)',
-                color: 'var(--text-primary)',
-                backgroundColor: 'var(--bg-canvas)',
-              }}
-            >
-              <RefreshCw className="w-3.5 h-3.5" />
-              Retry
-            </button>
-          )}
-        </div>
-      )}
 
-      {/* VIEW 1: INTERACTIVE ARABIA JOURNEY MAP (DEFAULT) */}
-      {seerahView === 'map' && (
-        <SeerahJourneyMap
-          events={safeEvents}
-          seerahIndex={index}
-          seerahProgress={seerahProgress}
-          theme={settings.theme}
-          loading={loading}
-          initialSnapshot={savedMapSnapshot}
-          onSnapshotChange={setSavedMapSnapshot}
-          onOpenEpisodeReader={openEpisodeFromMap}
-          onToggleEpisodeComplete={onToggleEpisodeComplete}
-          onToggleEventComplete={onToggleEventComplete}
-          onJumpToVerse={(surah, ayah) => {
-            const firstEv = safeEvents[0];
-            if (firstEv) {
-              onJumpToVerse(surah, ayah, firstEv);
-            }
-          }}
-        />
+          {errorBannerNode && <div className="mb-5">{errorBannerNode}</div>}
+        </>
       )}
 
       {/* VIEW 3: INLINE TIMELINE INDEX */}
@@ -1626,7 +1652,7 @@ export const SeerahTimeline: React.FC<SeerahTimelineProps> = ({
         </div>
       )}
 
-      {/* VIEW 2: EPISODE READER */}
+      {/* VIEW 2: EPISODE READER (Mobile unified sticky bar | Desktop 2-col editorial rail) */}
       {seerahView === 'reader' && (!currentEpisode ? (
         <div className="py-20 text-center">
           <p className="font-editorial text-lg" style={{ color: 'var(--text-secondary)' }}>
@@ -1637,7 +1663,7 @@ export const SeerahTimeline: React.FC<SeerahTimelineProps> = ({
         <div
           onTouchStart={handleTouchStart}
           onTouchEnd={handleTouchEnd}
-          className={`w-full ${
+          className={`w-full lg:flex lg:items-start lg:gap-8 xl:gap-10 ${
             swipeAnim === 'right'
               ? 'animate-slide-right'
               : swipeAnim === 'left'
@@ -1645,30 +1671,277 @@ export const SeerahTimeline: React.FC<SeerahTimelineProps> = ({
               : ''
           }`}
         >
-          {/* Floating Auto-Collapsing Right-Side Segment Navigator (1-click vertical dock + expandable list) */}
-          {totalSegments > 0 && (
-            <FloatingRightRail
-              ariaLabel="Episode segments"
-              title={
-                currentEpisode.episodeNumber !== null
-                  ? `Ep ${currentEpisode.episodeNumber} Segments`
-                  : 'Segments'
-              }
-              meta={`${Math.min(activeSegmentIdx + 1, totalSegments)}/${totalSegments}`}
-              progressPct={progressPct}
-              quickItems={currentEpisode.events.map((ev, idx) => ({
-                id: ev.event_id,
-                label: `${idx + 1}. ${ev.title}`,
-                active: idx === activeSegmentIdx,
-                short: <span className="text-xs font-semibold tabular-nums">{idx + 1}</span>,
-                hasIndicator: (ev.linked_verses || []).some(
-                  (v) => v.relation_type === 'revealed_here'
-                ),
-                onSelect: () => jumpToSegment(ev, idx),
-              }))}
+          {/* WINDOWS DESKTOP LEFT STICKY OUTLINE RAIL */}
+          <aside
+            className="hidden lg:flex flex-col w-[260px] xl:w-[300px] shrink-0 sticky top-[calc(env(safe-area-inset-top,0px)+4.5rem)] max-h-[calc(100dvh-5.5rem-env(safe-area-inset-top,0px))] rounded-2xl border overflow-hidden"
+            style={{
+              backgroundColor: 'var(--bg-elevated)',
+              borderColor: 'var(--border-hairline)',
+            }}
+            aria-label="Episode outline navigation"
+          >
+            {returnToMapSnapshot && (
+              <div
+                className="p-3 border-b shrink-0"
+                style={{
+                  backgroundColor: 'var(--bg-surface)',
+                  borderColor: 'var(--border-hairline)',
+                }}
+              >
+                <button
+                  type="button"
+                  onClick={handleReturnToMap}
+                  className="w-full inline-flex items-center justify-center gap-2 px-3 py-2 rounded-xl border text-xs font-medium transition-opacity hover:opacity-85 cursor-pointer"
+                  style={{
+                    backgroundColor: 'var(--accent-soft)',
+                    borderColor: 'var(--accent)',
+                    color: 'var(--accent)',
+                  }}
+                >
+                  <ArrowLeft className="w-3.5 h-3.5 shrink-0" />
+                  <span className="truncate">Back to Map at {returnToMapSnapshot.locationLabel}</span>
+                </button>
+              </div>
+            )}
+
+            <div
+              className="p-4 border-b space-y-2.5 shrink-0"
+              style={{ borderColor: 'var(--border-hairline)' }}
             >
-              {({ collapse }) => (
-                <div className="flex flex-col">
+              <div className="flex items-center justify-between gap-2 text-[11px]">
+                <span className="font-semibold tabular-nums" style={{ color: 'var(--accent)' }}>
+                  {currentEpisode.episodeNumber !== null
+                    ? `Episode ${currentEpisode.episodeNumber}`
+                    : 'Additional'}
+                </span>
+                <span className="tabular-nums" style={{ color: 'var(--text-muted)' }}>
+                  {activeEpisodeIdx + 1}/{totalEpisodes}
+                </span>
+              </div>
+              <p
+                className="font-editorial text-sm font-medium leading-snug line-clamp-2"
+                style={{ color: 'var(--text-primary)' }}
+              >
+                {currentEpisode.title}
+              </p>
+              {currentEpisode.episodeNumber !== null && (
+                <button
+                  type="button"
+                  onClick={() => onToggleEpisodeComplete(currentEpisode.episodeNumber!)}
+                  className="w-full px-3 py-1.5 rounded-lg border text-xs font-medium inline-flex items-center justify-center gap-1.5 cursor-pointer transition-colors"
+                  style={{
+                    backgroundColor: isCurrentEpisodeCompleted
+                      ? 'var(--accent-soft)'
+                      : 'var(--bg-canvas)',
+                    borderColor: isCurrentEpisodeCompleted
+                      ? 'var(--accent)'
+                      : 'var(--border-hairline)',
+                    color: isCurrentEpisodeCompleted ? 'var(--accent)' : 'var(--text-secondary)',
+                  }}
+                >
+                  <Check className="w-3.5 h-3.5" />
+                  <span>{isCurrentEpisodeCompleted ? 'Episode Completed' : 'Mark Completed'}</span>
+                </button>
+              )}
+              <div
+                className="h-1 w-full rounded-full overflow-hidden"
+                style={{ backgroundColor: 'var(--bg-muted)' }}
+                aria-hidden="true"
+              >
+                <div
+                  className="h-full transition-all duration-300"
+                  style={{ width: `${progressPct}%`, backgroundColor: 'var(--accent)' }}
+                />
+              </div>
+            </div>
+
+            {/* Scrollable Clickable Segments List */}
+            <nav className="flex-1 min-h-0 overflow-y-auto py-1" aria-label="Episode segments">
+              {currentEpisode.events.map((ev, idx) => {
+                const isActive = idx === activeSegmentIdx;
+                const hasReveal = (ev.linked_verses || []).some(
+                  (v) => v.relation_type === 'revealed_here'
+                );
+                return (
+                  <button
+                    key={ev.event_id}
+                    type="button"
+                    onClick={() => jumpToSegment(ev, idx)}
+                    className="w-full flex items-start gap-2.5 px-4 py-2.5 text-left transition-colors cursor-pointer border-l-2"
+                    style={{
+                      backgroundColor: isActive ? 'var(--accent-soft)' : 'transparent',
+                      borderLeftColor: isActive ? 'var(--accent)' : 'transparent',
+                    }}
+                  >
+                    <span
+                      className="mt-0.5 text-[11px] font-semibold tabular-nums shrink-0 w-4"
+                      style={{ color: isActive ? 'var(--accent)' : 'var(--text-muted)' }}
+                    >
+                      {idx + 1}
+                    </span>
+                    <div className="min-w-0 flex-1">
+                      <p
+                        className="text-xs leading-snug line-clamp-2 font-medium"
+                        style={{ color: isActive ? 'var(--accent)' : 'var(--text-primary)' }}
+                      >
+                        {ev.title}
+                      </p>
+                      {(ev.date_hijri_approx || hasReveal) && (
+                        <div className="mt-0.5 flex items-center gap-1.5 text-[10px]">
+                          {ev.date_hijri_approx && (
+                            <span
+                              className="tabular-nums truncate"
+                              style={{ color: 'var(--text-muted)' }}
+                            >
+                              {ev.date_hijri_approx}
+                            </span>
+                          )}
+                          {hasReveal && (
+                            <span
+                              className="inline-block w-1.5 h-1.5 rounded-full shrink-0"
+                              style={{ backgroundColor: 'var(--link-revealed)' }}
+                              title="Direct Quran revelation"
+                            />
+                          )}
+                        </div>
+                      )}
+                    </div>
+                  </button>
+                );
+              })}
+            </nav>
+
+            {/* Quick Prev / Next Episode Jump */}
+            <div
+              className="p-2.5 border-t grid grid-cols-2 gap-2 shrink-0"
+              style={{
+                backgroundColor: 'var(--bg-surface)',
+                borderColor: 'var(--border-hairline)',
+              }}
+            >
+              <button
+                type="button"
+                onClick={() => goToEpisode(activeEpisodeIdx - 1, 'left')}
+                disabled={activeEpisodeIdx <= 0}
+                className="px-2.5 py-1.5 rounded-lg border text-xs font-medium inline-flex items-center justify-center gap-1 disabled:opacity-30 cursor-pointer disabled:cursor-not-allowed"
+                style={{
+                  backgroundColor: 'var(--bg-elevated)',
+                  borderColor: 'var(--border-hairline)',
+                  color: 'var(--text-primary)',
+                }}
+              >
+                <ChevronLeft className="w-3.5 h-3.5" />
+                <span>Prev Ep</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => goToEpisode(activeEpisodeIdx + 1, 'right')}
+                disabled={activeEpisodeIdx >= totalEpisodes - 1}
+                className="px-2.5 py-1.5 rounded-lg border text-xs font-medium inline-flex items-center justify-center gap-1 disabled:opacity-30 cursor-pointer disabled:cursor-not-allowed"
+                style={{
+                  backgroundColor: 'var(--bg-elevated)',
+                  borderColor: 'var(--border-hairline)',
+                  color: 'var(--text-primary)',
+                }}
+              >
+                <span>Next Ep</span>
+                <ChevronRight className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          </aside>
+
+          {/* MAIN READING COLUMN */}
+          <div className="flex-1 min-w-0 max-w-3xl mx-auto w-full">
+            {/* UNIFIED COMPACT STICKY BAR (Mobile Portrait, Tablet & Mobile Landscape) */}
+            <div
+              className="lg:hidden seerah-reader-topbar sticky top-[calc(env(safe-area-inset-top,0px)+3.5rem)] z-20 -mx-4 sm:mx-0 px-3 sm:px-3 py-2 mb-3.5 border-y sm:border sm:rounded-xl backdrop-blur-md"
+              style={{
+                backgroundColor: 'color-mix(in srgb, var(--bg-elevated) 95%, transparent)',
+                borderColor: 'var(--border-hairline)',
+              }}
+            >
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-1.5 min-w-0">
+                  {returnToMapSnapshot && (
+                    <button
+                      type="button"
+                      onClick={handleReturnToMap}
+                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border text-[11px] font-medium shrink-0 cursor-pointer transition-opacity hover:opacity-85"
+                      style={{
+                        backgroundColor: 'var(--accent-soft)',
+                        borderColor: 'var(--accent)',
+                        color: 'var(--accent)',
+                      }}
+                    >
+                      <ArrowLeft className="w-3 h-3 shrink-0" />
+                      <span className="hidden sm:inline">
+                        Back to Map at {returnToMapSnapshot.locationLabel}
+                      </span>
+                      <span className="sm:hidden">Map</span>
+                    </button>
+                  )}
+
+                  <button
+                    type="button"
+                    onClick={() => setMobileSegmentsOpen((v) => !v)}
+                    className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border text-[11px] font-medium tabular-nums cursor-pointer min-w-0"
+                    style={{
+                      backgroundColor: 'var(--bg-canvas)',
+                      borderColor: mobileSegmentsOpen ? 'var(--accent)' : 'var(--border-hairline)',
+                      color: 'var(--text-primary)',
+                    }}
+                    aria-expanded={mobileSegmentsOpen}
+                  >
+                    <span className="shrink-0">
+                      Ep {currentEpisode.episodeNumber ?? '—'}/{totalEpisodes}
+                    </span>
+                    <span aria-hidden="true" className="opacity-35">·</span>
+                    <span className="shrink-0" style={{ color: 'var(--text-muted)' }}>
+                      {Math.min(activeSegmentIdx + 1, totalSegments)}/{totalSegments}
+                    </span>
+                  </button>
+                </div>
+
+                <div className="flex items-center gap-1 shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => goToEpisode(activeEpisodeIdx - 1, 'left')}
+                    disabled={activeEpisodeIdx <= 0}
+                    className="px-2 py-1 rounded-lg border text-[11px] font-medium inline-flex items-center gap-0.5 disabled:opacity-30 cursor-pointer"
+                    style={{
+                      backgroundColor: 'var(--bg-canvas)',
+                      borderColor: 'var(--border-hairline)',
+                      color: 'var(--text-primary)',
+                    }}
+                    aria-label="Previous episode"
+                  >
+                    <ChevronLeft className="w-3.5 h-3.5" />
+                    <span className="hidden sm:inline">Prev</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => goToEpisode(activeEpisodeIdx + 1, 'right')}
+                    disabled={activeEpisodeIdx >= totalEpisodes - 1}
+                    className="px-2 py-1 rounded-lg border text-[11px] font-medium inline-flex items-center gap-0.5 disabled:opacity-30 cursor-pointer"
+                    style={{
+                      backgroundColor: 'var(--bg-canvas)',
+                      borderColor: 'var(--border-hairline)',
+                      color: 'var(--text-primary)',
+                    }}
+                    aria-label="Next episode"
+                  >
+                    <span className="hidden sm:inline">Next</span>
+                    <ChevronRight className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+              </div>
+
+              {/* Expandable segment list dropdown */}
+              {mobileSegmentsOpen && totalSegments > 0 && (
+                <div
+                  className="mt-2 pt-2 border-t max-h-56 overflow-y-auto space-y-0.5 animate-fade-in"
+                  style={{ borderColor: 'var(--border-hairline)' }}
+                >
                   {currentEpisode.events.map((ev, idx) => {
                     const isActive = idx === activeSegmentIdx;
                     const hasReveal = (ev.linked_verses || []).some(
@@ -1678,14 +1951,10 @@ export const SeerahTimeline: React.FC<SeerahTimelineProps> = ({
                       <button
                         key={ev.event_id}
                         type="button"
-                        onClick={() => {
-                          jumpToSegment(ev, idx);
-                          collapse();
-                        }}
-                        className="flex items-start gap-2.5 px-3 py-2.5 text-left transition-colors cursor-pointer border-l-2"
+                        onClick={() => jumpToSegment(ev, idx)}
+                        className="w-full flex items-start gap-2.5 px-2.5 py-2 rounded-lg text-left transition-colors cursor-pointer"
                         style={{
                           backgroundColor: isActive ? 'var(--accent-soft)' : 'transparent',
-                          borderLeftColor: isActive ? 'var(--accent)' : 'var(--border-hairline)',
                         }}
                       >
                         <span
@@ -1694,266 +1963,141 @@ export const SeerahTimeline: React.FC<SeerahTimelineProps> = ({
                         >
                           {idx + 1}
                         </span>
-                        <div className="min-w-0 flex-1">
-                          <p
-                            className="text-xs font-medium leading-snug line-clamp-2"
-                            style={{ color: isActive ? 'var(--accent)' : 'var(--text-primary)' }}
-                          >
-                            {ev.title}
-                          </p>
-                          {(ev.date_hijri_approx || hasReveal) && (
-                            <div className="mt-1 flex items-center gap-1.5 text-[10px]">
-                              {ev.date_hijri_approx && (
-                                <span
-                                  className="tabular-nums truncate"
-                                  style={{ color: 'var(--text-muted)' }}
-                                >
-                                  {ev.date_hijri_approx}
-                                </span>
-                              )}
-                              {hasReveal && (
-                                <span
-                                  className="inline-block w-1.5 h-1.5 rounded-full shrink-0"
-                                  style={{ backgroundColor: 'var(--link-revealed)' }}
-                                  title="Direct Quran revelation"
-                                />
-                              )}
-                            </div>
-                          )}
-                        </div>
+                        <span
+                          className="text-xs leading-snug flex-1"
+                          style={{ color: isActive ? 'var(--accent)' : 'var(--text-primary)' }}
+                        >
+                          {ev.title}
+                        </span>
+                        {hasReveal && (
+                          <span
+                            className="mt-1.5 w-1.5 h-1.5 rounded-full shrink-0"
+                            style={{ backgroundColor: 'var(--link-revealed)' }}
+                            title="Direct Quran revelation"
+                          />
+                        )}
                       </button>
                     );
                   })}
                 </div>
               )}
-            </FloatingRightRail>
-          )}
-
-          {/* MAIN COLUMN: Back-to-Map Pill + Episode Header + Scroll-Reveal Segments */}
-          <div className="max-w-3xl mx-auto w-full">
-          {returnToMapSnapshot && (
-            <div className="sticky top-[calc(env(safe-area-inset-top,0px)+62px)] z-[25] flex items-center justify-start mb-3.5 pointer-events-none">
-              <button
-                type="button"
-                onClick={handleReturnToMap}
-                className="pointer-events-auto inline-flex items-center gap-2 px-3.5 py-2 rounded-full border text-xs font-medium shadow-md backdrop-blur-md transition-all hover:opacity-90 active:scale-[0.99] cursor-pointer"
-                style={{
-                  backgroundColor: 'color-mix(in srgb, var(--bg-elevated) 94%, transparent)',
-                  borderColor: 'var(--accent)',
-                  color: 'var(--accent)',
-                }}
-              >
-                <ArrowLeft className="w-3.5 h-3.5 shrink-0" />
-                <span>Back to Map at {returnToMapSnapshot.locationLabel}</span>
-              </button>
-            </div>
-          )}
-
-          {/* Episode Header Card */}
-          <header
-            className="rounded-2xl border px-5 py-6 sm:px-8 sm:py-7 text-center"
-            style={{
-              backgroundColor: 'var(--bg-elevated)',
-              borderColor: 'var(--border-hairline)',
-            }}
-          >
-            <div className="flex flex-wrap items-center justify-center gap-2 text-xs">
-              <span
-                className="px-2.5 py-0.5 rounded-full font-semibold tabular-nums"
-                style={{
-                  backgroundColor: 'var(--accent)',
-                  color: 'var(--accent-contrast)',
-                }}
-              >
-                {currentEpisode.episodeNumber !== null
-                  ? `Episode ${currentEpisode.episodeNumber}`
-                  : 'Additional'}
-              </span>
-              <span
-                className="px-2.5 py-0.5 rounded-full font-medium"
-                style={{
-                  backgroundColor: 'var(--accent-soft)',
-                  color: 'var(--accent)',
-                }}
-              >
-                {currentEpisode.eraLabel}
-              </span>
-              <span className="tabular-nums" style={{ color: 'var(--text-muted)' }}>
-                {totalSegments} {totalSegments === 1 ? 'Segment' : 'Segments'}
-              </span>
             </div>
 
-            <h1
-              className="font-editorial text-2xl sm:text-3xl font-medium mt-3.5 leading-snug"
-              style={{ color: 'var(--text-primary)', textWrap: 'balance' }}
-            >
-              {currentEpisode.title}
-            </h1>
-
-            <div
-              className="mt-2.5 flex flex-wrap items-center justify-center gap-x-3 gap-y-1.5 text-xs"
-              style={{ color: 'var(--text-muted)' }}
-            >
-              {currentEpisode.dateRange && (
-                <span className="tabular-nums">{currentEpisode.dateRange}</span>
-              )}
-              {currentEpisode.sourceUrl && (
-                <a
-                  href={currentEpisode.sourceUrl}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="inline-flex items-center gap-1 font-medium hover:opacity-80"
-                  style={{ color: 'var(--accent)' }}
-                >
-                  <span>Source Lecture</span>
-                  <ExternalLink className="w-3 h-3" />
-                </a>
-              )}
-              {isStarter && (
-                <span className="italic">
-                  Starter Preview · connect GitHub for all {index?.total_events || 310} events
-                </span>
-              )}
-            </div>
-
-            {/* Prev / Scrubber / Next Episode Controls */}
-            <div
-              className="mt-5 pt-4 border-t flex flex-wrap items-center justify-between gap-3"
-              style={{ borderColor: 'var(--border-hairline)' }}
-            >
-              <button
-                type="button"
-                onClick={() => goToEpisode(activeEpisodeIdx - 1, 'left')}
-                disabled={activeEpisodeIdx <= 0}
-                className="min-h-[38px] px-3 inline-flex items-center gap-1 rounded-lg border text-xs font-medium disabled:opacity-30 cursor-pointer disabled:cursor-not-allowed"
-                style={{ borderColor: 'var(--border-hairline)', color: 'var(--text-primary)' }}
-                aria-label="Previous episode"
-              >
-                <ChevronLeft className="w-4 h-4" />
-                <span>Prev Ep</span>
-              </button>
-
-              <div className="flex-1 min-w-[120px] max-w-[260px] flex items-center gap-2.5">
-                <input
-                  type="range"
-                  min={0}
-                  max={Math.max(0, totalEpisodes - 1)}
-                  value={activeEpisodeIdx}
-                  onChange={(e) => goToEpisode(Number(e.target.value))}
-                  className="study-slider w-full"
-                  aria-label="Scrub through Seerah episodes"
-                />
-                <span
-                  className="text-[11px] tabular-nums shrink-0"
-                  style={{ color: 'var(--text-muted)' }}
-                >
-                  {activeEpisodeIdx + 1}/{totalEpisodes}
-                </span>
-              </div>
-
-              <button
-                type="button"
-                onClick={() => goToEpisode(activeEpisodeIdx + 1, 'right')}
-                disabled={activeEpisodeIdx >= totalEpisodes - 1}
-                className="min-h-[38px] px-3 inline-flex items-center gap-1 rounded-lg border text-xs font-medium disabled:opacity-30 cursor-pointer disabled:cursor-not-allowed"
-                style={{ borderColor: 'var(--border-hairline)', color: 'var(--text-primary)' }}
-                aria-label="Next episode"
-              >
-                <span>Next Ep</span>
-                <ChevronRight className="w-4 h-4" />
-              </button>
-            </div>
-          </header>
-
-          {/* Phone-only interactive sticky Episode + Segment jumper pill */}
-          <div
-            className={`md:hidden sticky ${
-              returnToMapSnapshot
-                ? 'top-[calc(env(safe-area-inset-top,0px)+108px)]'
-                : 'top-[calc(env(safe-area-inset-top,0px)+62px)]'
-            } z-20 flex flex-col items-center mt-4 mb-2`}
-          >
-            <button
-              type="button"
-              onClick={() => setMobileSegmentsOpen((v) => !v)}
-              className="inline-flex items-center gap-2.5 px-3.5 py-1.5 rounded-full border backdrop-blur-md shadow-sm text-[11px] font-medium tabular-nums cursor-pointer"
+            {/* Episode Header Card */}
+            <header
+              className="rounded-2xl border px-5 py-5 sm:px-8 sm:py-7 text-center"
               style={{
-                backgroundColor: 'color-mix(in srgb, var(--bg-elevated) 92%, transparent)',
-                borderColor: mobileSegmentsOpen ? 'var(--accent)' : 'var(--border-hairline)',
-                color: 'var(--text-secondary)',
+                backgroundColor: 'var(--bg-elevated)',
+                borderColor: 'var(--border-hairline)',
               }}
-              aria-expanded={mobileSegmentsOpen}
             >
-              <Layers className="w-3 h-3 shrink-0" style={{ color: 'var(--accent)' }} />
-              <span>
-                {currentEpisode.episodeNumber !== null
-                  ? `Ep ${currentEpisode.episodeNumber}`
-                  : 'Additional'}
-              </span>
-              <span aria-hidden="true" className="opacity-40">·</span>
-              <span>
-                Segment {Math.min(activeSegmentIdx + 1, totalSegments)}/{totalSegments}
-              </span>
-              <span
-                className="w-12 h-1 rounded-full overflow-hidden ml-0.5"
-                style={{ backgroundColor: 'var(--bg-surface)' }}
-                aria-hidden="true"
-              >
+              <div className="flex flex-wrap items-center justify-center gap-2 text-xs">
                 <span
-                  className="block h-full transition-all duration-300"
-                  style={{ width: `${progressPct}%`, backgroundColor: 'var(--accent)' }}
-                />
-              </span>
-            </button>
-
-            {mobileSegmentsOpen && totalSegments > 0 && (
-              <div
-                className="mt-2 w-full max-w-sm rounded-2xl border p-2 shadow-xl animate-fade-in max-h-64 overflow-y-auto"
-                style={{
-                  backgroundColor: 'var(--bg-elevated)',
-                  borderColor: 'var(--border-strong)',
-                }}
-              >
-                {currentEpisode.events.map((ev, idx) => {
-                  const isActive = idx === activeSegmentIdx;
-                  const hasReveal = (ev.linked_verses || []).some(
-                    (v) => v.relation_type === 'revealed_here'
-                  );
-                  return (
-                    <button
-                      key={ev.event_id}
-                      type="button"
-                      onClick={() => jumpToSegment(ev, idx)}
-                      className="w-full flex items-start gap-2.5 px-3 py-2 rounded-xl text-left transition-colors cursor-pointer"
-                      style={{
-                        backgroundColor: isActive ? 'var(--accent-soft)' : 'transparent',
-                      }}
-                    >
-                      <span
-                        className="mt-0.5 text-[11px] font-semibold tabular-nums shrink-0 w-4"
-                        style={{ color: isActive ? 'var(--accent)' : 'var(--text-muted)' }}
-                      >
-                        {idx + 1}
-                      </span>
-                      <span
-                        className="text-xs leading-snug flex-1"
-                        style={{ color: isActive ? 'var(--accent)' : 'var(--text-primary)' }}
-                      >
-                        {ev.title}
-                      </span>
-                      {hasReveal && (
-                        <span
-                          className="mt-1.5 w-1.5 h-1.5 rounded-full shrink-0"
-                          style={{ backgroundColor: 'var(--link-revealed)' }}
-                          title="Direct Quran revelation"
-                        />
-                      )}
-                    </button>
-                  );
-                })}
+                  className="px-2.5 py-0.5 rounded-full font-semibold tabular-nums"
+                  style={{
+                    backgroundColor: 'var(--accent)',
+                    color: 'var(--accent-contrast)',
+                  }}
+                >
+                  {currentEpisode.episodeNumber !== null
+                    ? `Episode ${currentEpisode.episodeNumber}`
+                    : 'Additional'}
+                </span>
+                <span
+                  className="px-2.5 py-0.5 rounded-full font-medium"
+                  style={{
+                    backgroundColor: 'var(--accent-soft)',
+                    color: 'var(--accent)',
+                  }}
+                >
+                  {currentEpisode.eraLabel}
+                </span>
+                <span className="tabular-nums" style={{ color: 'var(--text-muted)' }}>
+                  {totalSegments} {totalSegments === 1 ? 'Segment' : 'Segments'}
+                </span>
               </div>
-            )}
-          </div>
+
+              <h1
+                className="font-editorial text-xl sm:text-3xl font-medium mt-3 leading-snug"
+                style={{ color: 'var(--text-primary)', textWrap: 'balance' }}
+              >
+                {currentEpisode.title}
+              </h1>
+
+              <div
+                className="mt-2.5 flex flex-wrap items-center justify-center gap-x-3 gap-y-1.5 text-xs"
+                style={{ color: 'var(--text-muted)' }}
+              >
+                {currentEpisode.dateRange && (
+                  <span className="tabular-nums">{currentEpisode.dateRange}</span>
+                )}
+                {currentEpisode.sourceUrl && (
+                  <a
+                    href={currentEpisode.sourceUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex items-center gap-1 font-medium hover:opacity-80"
+                    style={{ color: 'var(--accent)' }}
+                  >
+                    <span>Source Lecture</span>
+                    <ExternalLink className="w-3 h-3" />
+                  </a>
+                )}
+                {isStarter && (
+                  <span className="italic">
+                    Starter Preview · connect GitHub for all {index?.total_events || 310} events
+                  </span>
+                )}
+              </div>
+
+              {/* Prev / Scrubber / Next Episode Controls */}
+              <div
+                className="mt-4 pt-4 border-t flex flex-wrap items-center justify-between gap-3"
+                style={{ borderColor: 'var(--border-hairline)' }}
+              >
+                <button
+                  type="button"
+                  onClick={() => goToEpisode(activeEpisodeIdx - 1, 'left')}
+                  disabled={activeEpisodeIdx <= 0}
+                  className="min-h-[36px] px-3 inline-flex items-center gap-1 rounded-lg border text-xs font-medium disabled:opacity-30 cursor-pointer disabled:cursor-not-allowed"
+                  style={{ borderColor: 'var(--border-hairline)', color: 'var(--text-primary)' }}
+                  aria-label="Previous episode"
+                >
+                  <ChevronLeft className="w-4 h-4" />
+                  <span>Prev Ep</span>
+                </button>
+
+                <div className="flex-1 min-w-[120px] max-w-[260px] flex items-center gap-2.5">
+                  <input
+                    type="range"
+                    min={0}
+                    max={Math.max(0, totalEpisodes - 1)}
+                    value={activeEpisodeIdx}
+                    onChange={(e) => goToEpisode(Number(e.target.value))}
+                    className="study-slider w-full"
+                    aria-label="Scrub through Seerah episodes"
+                  />
+                  <span
+                    className="text-[11px] tabular-nums shrink-0"
+                    style={{ color: 'var(--text-muted)' }}
+                  >
+                    {activeEpisodeIdx + 1}/{totalEpisodes}
+                  </span>
+                </div>
+
+                <button
+                  type="button"
+                  onClick={() => goToEpisode(activeEpisodeIdx + 1, 'right')}
+                  disabled={activeEpisodeIdx >= totalEpisodes - 1}
+                  className="min-h-[36px] px-3 inline-flex items-center gap-1 rounded-lg border text-xs font-medium disabled:opacity-30 cursor-pointer disabled:cursor-not-allowed"
+                  style={{ borderColor: 'var(--border-hairline)', color: 'var(--text-primary)' }}
+                  aria-label="Next episode"
+                >
+                  <span>Next Ep</span>
+                  <ChevronRight className="w-4 h-4" />
+                </button>
+              </div>
+            </header>
 
           {/* Scroll-Reveal Chronological Segments */}
           <div className="mt-4 space-y-8">

@@ -4,14 +4,15 @@ import {
   ArrowUpRight,
   BookOpen,
   Check,
-  Compass,
   Crosshair,
+  List,
+  Loader2,
+  Map as MapIcon,
   MapPin,
   Minus,
   Navigation,
   Plus,
   Sparkles,
-  X,
 } from 'lucide-react';
 import {
   SeerahEvent,
@@ -38,6 +39,9 @@ interface SeerahJourneyMapProps {
   theme: ThemeMode;
   loading?: boolean;
   initialSnapshot?: SeerahMapSnapshot | null;
+  viewSwitcher?: React.ReactNode;
+  langToggle?: React.ReactNode;
+  returnToAyahPill?: React.ReactNode;
   onSnapshotChange?: (snapshot: SeerahMapSnapshot) => void;
   onOpenEpisodeReader: (eventId: string, snapshot: SeerahMapSnapshot) => void;
   onToggleEpisodeComplete: (episodeNumber: number) => void;
@@ -222,8 +226,34 @@ const CAMERA_PRESETS: Record<RegionViewMode, CameraState> = {
   madinah: { cx: 504, cy: 386, zoom: 1.85 },
 };
 
+const REGION_FIT_BOUNDS: Record<
+  RegionViewMode,
+  { minX: number; maxX: number; minY: number; maxY: number }
+> = {
+  // Frames Axum, Red Sea, Sham, Tabuk, Khaybar, Madinah, Badr, Makkah, Ta'if, and Najd cleanly
+  overview: { minX: 115, maxX: 935, minY: 25, maxY: 760 },
+  makkah: { minX: 410, maxX: 735, minY: 465, maxY: 705 },
+  madinah: { minX: 370, maxX: 655, minY: 265, maxY: 495 },
+};
+
 const MIN_ZOOM = 0.62;
 const MAX_ZOOM = 5.0;
+
+function computeFitCamera(region: RegionViewMode, width: number, height: number): CameraState {
+  const safeW = Math.max(120, width);
+  const safeH = Math.max(120, height);
+  const b = REGION_FIT_BOUNDS[region];
+  const boundsW = b.maxX - b.minX;
+  const boundsH = b.maxY - b.minY;
+  const baseScale = Math.min(safeW / WORLD_WIDTH, safeH / WORLD_HEIGHT);
+  const fitScale = Math.min(safeW / boundsW, safeH / boundsH);
+  const zoom = Math.min(MAX_ZOOM, Math.max(MIN_ZOOM, fitScale / Math.max(baseScale, 0.0001)));
+  return {
+    cx: (b.minX + b.maxX) / 2,
+    cy: (b.minY + b.maxY) / 2,
+    zoom,
+  };
+}
 
 export const SeerahJourneyMap: React.FC<SeerahJourneyMapProps> = ({
   events,
@@ -232,6 +262,9 @@ export const SeerahJourneyMap: React.FC<SeerahJourneyMapProps> = ({
   theme,
   loading = false,
   initialSnapshot = null,
+  viewSwitcher,
+  langToggle,
+  returnToAyahPill,
   onSnapshotChange,
   onOpenEpisodeReader,
   onToggleEpisodeComplete,
@@ -279,6 +312,7 @@ export const SeerahJourneyMap: React.FC<SeerahJourneyMapProps> = ({
   );
   const [hoveredLocId, setHoveredLocId] = useState<SeerahLocationId | null>(null);
   const [revelationsOnly, setRevelationsOnly] = useState(false);
+  const [mobileListExpanded, setMobileListExpanded] = useState(false);
 
   // Native SVG viewBox camera state + container dimensions
   const containerRef = useRef<HTMLDivElement>(null);
@@ -287,6 +321,14 @@ export const SeerahJourneyMap: React.FC<SeerahJourneyMapProps> = ({
   const [camera, setCamera] = useState<CameraState>(initialCamera);
   const cameraRef = useRef<CameraState>(initialCamera);
   const [isDragging, setIsDragging] = useState(false);
+  const regionModeRef = useRef<RegionViewMode>(initialRegionMode);
+  const hasRestoredSnapshotRef = useRef<boolean>(Boolean(initialSnapshot));
+  const hasInitialFitRef = useRef<boolean>(false);
+  const lastSizeRef = useRef<{ w: number; h: number } | null>(null);
+
+  useEffect(() => {
+    regionModeRef.current = regionMode;
+  }, [regionMode]);
 
   const animFrameRef = useRef<number | null>(null);
   const inertiaFrameRef = useRef<number | null>(null);
@@ -308,14 +350,41 @@ export const SeerahJourneyMap: React.FC<SeerahJourneyMapProps> = ({
     return window.matchMedia('(prefers-reduced-motion: reduce)').matches;
   }, []);
 
-  // Track exact container size via ResizeObserver for razor-sharp pixel-to-SVG-unit math
+  // Track container dimensions & automatically re-fit camera on orientation change or window resize
   useEffect(() => {
     const el = containerRef.current;
     if (!el) return;
     const update = () => {
       const rect = el.getBoundingClientRect();
-      if (rect.width > 10 && rect.height > 10) {
-        setViewportSize({ w: rect.width, h: rect.height });
+      if (rect.width <= 10 || rect.height <= 10) return;
+
+      const prev = lastSizeRef.current;
+      setViewportSize({ w: rect.width, h: rect.height });
+
+      if (!hasInitialFitRef.current) {
+        hasInitialFitRef.current = true;
+        lastSizeRef.current = { w: rect.width, h: rect.height };
+        if (!hasRestoredSnapshotRef.current) {
+          const fitted = computeFitCamera(regionModeRef.current, rect.width, rect.height);
+          cameraRef.current = fitted;
+          setCamera(fitted);
+        }
+        return;
+      }
+
+      if (prev) {
+        const wRatio = Math.abs(rect.width - prev.w) / Math.max(prev.w, 1);
+        const hRatio = Math.abs(rect.height - prev.h) / Math.max(prev.h, 1);
+        const prevAspect = prev.w / Math.max(prev.h, 1);
+        const nextAspect = rect.width / Math.max(rect.height, 1);
+        const flippedOrientation = (prevAspect < 1 && nextAspect >= 1) || (prevAspect >= 1 && nextAspect < 1);
+
+        if (flippedOrientation || wRatio > 0.16 || hRatio > 0.16) {
+          lastSizeRef.current = { w: rect.width, h: rect.height };
+          const fitted = computeFitCamera(regionModeRef.current, rect.width, rect.height);
+          cameraRef.current = fitted;
+          setCamera(fitted);
+        }
       }
     };
     update();
@@ -449,14 +518,14 @@ export const SeerahJourneyMap: React.FC<SeerahJourneyMapProps> = ({
   const enterRegionFocus = useCallback(
     (region: RegionViewMode, focusPoint?: { x: number; y: number }) => {
       setRegionMode(region);
-      const preset = CAMERA_PRESETS[region];
+      const fitted = computeFitCamera(region, viewportSize.w, viewportSize.h);
       if (focusPoint && region !== 'overview') {
-        animateCameraTo({ cx: focusPoint.x, cy: focusPoint.y, zoom: preset.zoom }, 440);
+        animateCameraTo({ cx: focusPoint.x, cy: focusPoint.y, zoom: Math.max(fitted.zoom, CAMERA_PRESETS[region].zoom * 0.92) }, 440);
       } else {
-        animateCameraTo(preset, 440);
+        animateCameraTo(fitted, 440);
       }
     },
-    [animateCameraTo]
+    [animateCameraTo, viewportSize.h, viewportSize.w]
   );
 
   const handleZoomBy = useCallback(
@@ -644,11 +713,19 @@ export const SeerahJourneyMap: React.FC<SeerahJourneyMapProps> = ({
     ? geoGraph.nodeById[selectedLocId] || null
     : null;
 
+  // Docked panel always displays the explicitly selected waypoint or smoothly defaults to active journey location
+  const dockedNode: SeerahLocationNode | null =
+    selectedNode ||
+    geoGraph.nodeById[geoGraph.activeLocationId] ||
+    geoGraph.nodes.find((n) => n.events.length > 0) ||
+    geoGraph.nodes[0] ||
+    null;
+
   const displayedEvents = useMemo(() => {
-    if (!selectedNode) return [];
-    if (!revelationsOnly) return selectedNode.events;
-    return selectedNode.events.filter((ev) => countRevealedHereLinks(ev) > 0);
-  }, [selectedNode, revelationsOnly]);
+    if (!dockedNode) return [];
+    if (!revelationsOnly) return dockedNode.events;
+    return dockedNode.events.filter((ev) => countRevealedHereLinks(ev) > 0);
+  }, [dockedNode, revelationsOnly]);
 
   const buildSnapshot = useCallback(
     (overrideSelectedId?: SeerahLocationId | null): SeerahMapSnapshot => {
@@ -725,11 +802,6 @@ export const SeerahJourneyMap: React.FC<SeerahJourneyMapProps> = ({
     [selectLocation]
   );
 
-  const handleCloseDossier = useCallback(() => {
-    setSelectedLocId(null);
-    setHoveredLocId(null);
-  }, []);
-
   const handleResetToCurrentStep = useCallback(() => {
     const activeLoc = LOCATION_BY_ID[geoGraph.activeLocationId];
     if (!activeLoc) {
@@ -798,42 +870,213 @@ export const SeerahJourneyMap: React.FC<SeerahJourneyMapProps> = ({
     [geoGraph.nodes]
   );
 
+  const overviewTerritoryNodes = useMemo(
+    () =>
+      geoGraph.nodes
+        .filter(
+          (n) =>
+            n.location.regionScope === 'overview' &&
+            (n.events.length > 0 || n.location.id === 'makkah' || n.location.id === 'madinah')
+        )
+        .sort((a, b) => a.firstOrderIndex - b.firstOrderIndex),
+    [geoGraph.nodes]
+  );
+
+  // Keyboard navigation inside Journey Map: Escape returns to overview, ArrowLeft/ArrowRight cycles waypoints
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      const target = e.target as HTMLElement | null;
+      if (
+        target &&
+        (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.tagName === 'SELECT')
+      ) {
+        return;
+      }
+      if (e.key === 'Escape' && regionMode !== 'overview') {
+        handleReturnOverview();
+        return;
+      }
+      if (e.key === 'ArrowRight' || e.key === 'ArrowLeft') {
+        const list = [...visibleNodes]
+          .filter((n) => n.events.length > 0 || n.location.id === 'makkah' || n.location.id === 'madinah')
+          .sort((a, b) => a.firstOrderIndex - b.firstOrderIndex);
+        if (list.length === 0) return;
+        const curId = dockedNode?.location.id;
+        const curIdx = Math.max(0, list.findIndex((n) => n.location.id === curId));
+        const nextIdx =
+          e.key === 'ArrowRight'
+            ? (curIdx + 1) % list.length
+            : (curIdx - 1 + list.length) % list.length;
+        selectLocation(list[nextIdx], { keepCurrentZoom: true });
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [dockedNode, handleReturnOverview, regionMode, selectLocation, visibleNodes]);
+
+  const dockedParentRegion = dockedNode
+    ? getRegionParentForLocation(dockedNode.location.id)
+    : null;
+  const dossierPillNodes = useMemo(() => {
+    if (dockedParentRegion === 'makkah') return makkahLocalNodes;
+    if (dockedParentRegion === 'madinah') return madinahLocalNodes;
+    return overviewTerritoryNodes;
+  }, [dockedParentRegion, madinahLocalNodes, makkahLocalNodes, overviewTerritoryNodes]);
+
   return (
-    <div className="space-y-3.5 animate-fade-in">
-      {/* Main Interactive Cartographic Frame + Side Dossier Layout */}
+    <div className="seerah-map-workspace w-full animate-fade-in">
+      {/* Return to Ayah deep-link pill (when arriving from Quran Reader) */}
+      {returnToAyahPill && (
+        <div
+          className="px-3 sm:px-5 pt-2 pb-1 border-b pl-safe pr-safe shrink-0"
+          style={{
+            backgroundColor: 'var(--bg-canvas)',
+            borderColor: 'var(--border-hairline)',
+          }}
+        >
+          {returnToAyahPill}
+        </div>
+      )}
+
+      {/* TOP COMMAND STRIP: All Journey Chrome strictly OUTSIDE & ABOVE the map frame */}
       <div
-        className="relative rounded-2xl border overflow-hidden flex flex-col md:flex-row"
+        className="seerah-command-strip border-b flex flex-wrap items-center justify-between gap-2 shrink-0 pl-safe pr-safe"
         style={{
-          backgroundColor: palette.sea,
+          backgroundColor: 'var(--bg-elevated)',
           borderColor: 'var(--border-hairline)',
         }}
       >
-        {/* Interactive Native-DPI SVG Cartographic Canvas */}
+        <div className="flex items-center gap-2 min-w-0 shrink-0">
+          {viewSwitcher}
+          {effectiveRegion !== 'overview' && (
+            <button
+              type="button"
+              onClick={handleReturnOverview}
+              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border text-xs font-medium whitespace-nowrap shrink-0 cursor-pointer transition-colors hover:opacity-85"
+              style={{
+                backgroundColor: 'var(--bg-canvas)',
+                borderColor: 'var(--border-strong)',
+                color: 'var(--text-primary)',
+              }}
+            >
+              <ArrowLeft className="w-3.5 h-3.5" />
+              <span>Overview</span>
+            </button>
+          )}
+        </div>
+
+        <div className="flex items-center gap-2 sm:gap-3 min-w-0 shrink-0">
+          {/* Slim Progress Indicator */}
+          <div className="flex items-center gap-2 shrink-0">
+            {loading && (
+              <Loader2
+                className="w-3 h-3 animate-spin shrink-0"
+                style={{ color: 'var(--accent)' }}
+                aria-label="Loading timeline"
+              />
+            )}
+            <span
+              className="text-[11px] font-medium tabular-nums whitespace-nowrap"
+              style={{ color: 'var(--text-secondary)' }}
+            >
+              <strong style={{ color: 'var(--text-primary)' }}>
+                {geoGraph.completedEpisodesCount}/{geoGraph.totalEpisodesCount}
+              </strong>{' '}
+              Ep
+              <span className="mx-1 opacity-50">·</span>
+              <span style={{ color: 'var(--accent)' }}>{geoGraph.percentIlluminated}%</span>
+            </span>
+            <div
+              className="hidden sm:block h-1.5 w-16 lg:w-24 rounded-full overflow-hidden shrink-0"
+              style={{ backgroundColor: 'var(--bg-muted)' }}
+              aria-hidden="true"
+            >
+              <div
+                className="h-full transition-all duration-300"
+                style={{
+                  width: `${Math.max(
+                    geoGraph.percentIlluminated,
+                    geoGraph.completedEventsCount > 0 ? 3 : 0
+                  )}%`,
+                  backgroundColor: 'var(--accent)',
+                }}
+              />
+            </div>
+          </div>
+
+          {/* Resume Active Episode */}
+          <button
+            type="button"
+            onClick={handleResetToCurrentStep}
+            className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-[11px] font-medium whitespace-nowrap shrink-0 cursor-pointer transition-opacity hover:opacity-90"
+            style={{
+              backgroundColor: 'var(--accent)',
+              color: 'var(--accent-contrast)',
+            }}
+            title={`Center map on ${activeLocName}`}
+          >
+            <Crosshair className="w-3 h-3 shrink-0" />
+            <span>
+              {geoGraph.nextUnreadEpisodeNum
+                ? `Resume Ep ${geoGraph.nextUnreadEpisodeNum}`
+                : 'Current Step'}
+            </span>
+          </button>
+
+          {/* Direct Revelations Filter Toggle */}
+          <button
+            type="button"
+            onClick={() => setRevelationsOnly((v) => !v)}
+            aria-pressed={revelationsOnly}
+            className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border text-[11px] font-medium whitespace-nowrap shrink-0 cursor-pointer transition-colors"
+            style={{
+              backgroundColor: revelationsOnly ? 'var(--accent-soft)' : 'var(--bg-canvas)',
+              borderColor: revelationsOnly ? 'var(--accent)' : 'var(--border-hairline)',
+              color: revelationsOnly ? 'var(--accent)' : 'var(--text-secondary)',
+            }}
+            title="Filter dossier to events with direct Quran revelations"
+          >
+            <Sparkles className="w-3 h-3 shrink-0" />
+            <span className="hidden sm:inline">Direct Revelations</span>
+            <span className="sm:hidden">Revelations</span>
+          </button>
+
+          {/* Language toggle shown on desktop command strip */}
+          {langToggle && <div className="hidden xl:flex shrink-0">{langToggle}</div>}
+        </div>
+      </div>
+
+      {/* MAIN RESPONSIVE SPLIT: Portrait Vertical Stack | Landscape 54/46 | Desktop Full-Viewport Flex */}
+      <div className="seerah-map-split flex-1 min-h-0">
+        {/* MAP COLUMN (Unobstructed SVG Canvas + Legend Footer completely OUTSIDE below border) */}
         <div
-          ref={containerRef}
-          onPointerDown={handlePointerDown}
-          onPointerMove={handlePointerMove}
-          onPointerUp={handlePointerUpOrCancel}
-          onPointerCancel={handlePointerUpOrCancel}
-          onMouseLeave={() => setHoveredLocId(null)}
-          className={`relative flex-1 min-w-0 ${
-            selectedNode
-              ? 'h-[280px] sm:h-[340px] md:h-[470px] lg:h-[500px]'
-              : 'h-[380px] sm:h-[440px] md:h-[470px] lg:h-[500px]'
-          } overflow-hidden select-none touch-none ${
-            isDragging ? 'cursor-grabbing' : 'cursor-grab'
+          className={`seerah-map-column min-w-0 flex flex-col ${
+            mobileListExpanded ? 'hidden md:flex' : 'flex'
           }`}
         >
-          {/* Subtle Atmospheric Museum Vignette */}
+          {/* Interactive Native-DPI SVG Cartographic Canvas */}
           <div
-            className="pointer-events-none absolute inset-0 z-10"
-            style={{
-              boxShadow:
-                theme === 'night'
-                  ? 'inset 0 0 110px rgba(0,0,0,0.72)'
-                  : 'inset 0 0 85px rgba(45,32,14,0.14)',
-            }}
-          />
+            ref={containerRef}
+            onPointerDown={handlePointerDown}
+            onPointerMove={handlePointerMove}
+            onPointerUp={handlePointerUpOrCancel}
+            onPointerCancel={handlePointerUpOrCancel}
+            onMouseLeave={() => setHoveredLocId(null)}
+            className={`seerah-map-canvas relative overflow-hidden select-none touch-none ${
+              isDragging ? 'cursor-grabbing' : 'cursor-grab'
+            }`}
+            style={{ backgroundColor: palette.sea }}
+          >
+            {/* Subtle Atmospheric Museum Vignette */}
+            <div
+              className="pointer-events-none absolute inset-0 z-10"
+              style={{
+                boxShadow:
+                  theme === 'night'
+                    ? 'inset 0 0 110px rgba(0,0,0,0.72)'
+                    : 'inset 0 0 85px rgba(45,32,14,0.14)',
+              }}
+            />
 
           <svg
             viewBox={`${viewBox.x.toFixed(2)} ${viewBox.y.toFixed(2)} ${viewBox.w.toFixed(
@@ -1894,10 +2137,10 @@ export const SeerahJourneyMap: React.FC<SeerahJourneyMapProps> = ({
             </g>
           </svg>
 
-          {/* FLOATING PARCHMENT TOOLTIP ON HOVER / FOCUS */}
+          {/* Desktop Hover-Only Parchment Tooltip */}
           {hoveredNode && tooltipScreenPos && (
             <div
-              className="pointer-events-none absolute z-[25] w-60 rounded-xl border px-3.5 py-2.5 shadow-lg backdrop-blur-md transition-opacity duration-150"
+              className="hidden sm:block pointer-events-none absolute z-[15] w-56 rounded-xl border px-3 py-2 shadow-lg backdrop-blur-md transition-opacity duration-150"
               style={{
                 left: `${tooltipScreenPos.left}px`,
                 top: `${tooltipScreenPos.top}px`,
@@ -1954,357 +2197,217 @@ export const SeerahJourneyMap: React.FC<SeerahJourneyMapProps> = ({
             </div>
           )}
 
-          {/* TOP-LEFT OVERLAY: Journey Progress HUD & Region Switcher */}
-          <div
-            onPointerDown={(e) => e.stopPropagation()}
-            className="absolute top-2.5 left-2.5 z-20 max-w-[255px] sm:max-w-[305px] rounded-xl border p-2.5 sm:p-3 backdrop-blur-md shadow-sm space-y-2"
-            style={{
-              backgroundColor: palette.glassBg,
-              borderColor: 'var(--border-hairline)',
-            }}
-          >
-            <div className="flex items-start justify-between gap-2">
-              <div>
-                <p
-                  className="text-[10px] font-semibold tracking-wide flex items-center gap-1"
-                  style={{ color: 'var(--accent)' }}
-                >
-                  <Compass className="w-3 h-3 shrink-0" />
-                  <span>
-                    {effectiveRegion === 'makkah'
-                      ? 'Makkah Sanctuary'
-                      : effectiveRegion === 'madinah'
-                      ? 'Yathrib · Madinah'
-                      : 'Seerah Journey · Arabia'}
-                  </span>
-                </p>
-                <p
-                  className="text-[11px] font-medium tabular-nums mt-0.5"
-                  style={{ color: 'var(--text-primary)' }}
-                >
-                  {geoGraph.completedEpisodesCount}/{geoGraph.totalEpisodesCount} Ep
-                  <span style={{ color: 'var(--text-muted)' }}> · </span>
-                  {geoGraph.completedEventsCount}/{geoGraph.totalEventsCount} Events
-                </p>
-              </div>
-              <span
-                className="text-[11px] font-semibold tabular-nums shrink-0"
-                style={{ color: 'var(--accent)' }}
-              >
-                {geoGraph.percentIlluminated}%
-              </span>
-            </div>
-
-            {/* Illuminated Gold Foil Progress Hairline */}
+            {/* ONLY Edge Controls Inside Map Viewport: Ultra-compact + / - / Reset at bottom-right */}
             <div
-              className="h-1 w-full rounded-full overflow-hidden"
-              style={{ backgroundColor: 'var(--bg-muted)' }}
+              onPointerDown={(e) => e.stopPropagation()}
+              className="absolute bottom-2.5 right-2.5 z-20 flex flex-col rounded-lg border overflow-hidden shadow-md backdrop-blur-md"
+              style={{
+                backgroundColor: 'color-mix(in srgb, var(--bg-elevated) 92%, transparent)',
+                borderColor: 'var(--border-strong)',
+              }}
             >
-              <div
-                className="h-full transition-all duration-300"
-                style={{
-                  width: `${Math.max(
-                    geoGraph.percentIlluminated,
-                    geoGraph.completedEventsCount > 0 ? 2 : 0
-                  )}%`,
-                  backgroundColor: 'var(--accent)',
-                }}
-              />
-            </div>
-
-            <div className="flex flex-wrap items-center gap-1 pt-0.5">
-              {effectiveRegion !== 'overview' && (
-                <button
-                  type="button"
-                  onClick={handleReturnOverview}
-                  className="inline-flex items-center gap-1 px-2 py-1 rounded-md border text-[10.5px] font-medium cursor-pointer transition-colors hover:bg-black/5 dark:hover:bg-white/5"
-                  style={{
-                    backgroundColor: 'var(--bg-canvas)',
-                    borderColor: 'var(--border-strong)',
-                    color: 'var(--text-primary)',
-                  }}
-                >
-                  <ArrowLeft className="w-3 h-3" />
-                  <span>Overview</span>
-                </button>
-              )}
-
+              <button
+                type="button"
+                onClick={() => handleZoomBy(1.28)}
+                className="w-8 h-8 lg:w-9 lg:h-9 flex items-center justify-center border-b cursor-pointer hover:bg-black/[0.05] dark:hover:bg-white/[0.08]"
+                style={{ borderColor: 'var(--border-hairline)', color: 'var(--text-primary)' }}
+                aria-label="Zoom in map"
+                title="Zoom in"
+              >
+                <Plus className="w-3.5 h-3.5 lg:w-4 lg:h-4" />
+              </button>
+              <button
+                type="button"
+                onClick={() => handleZoomBy(0.78)}
+                className="w-8 h-8 lg:w-9 lg:h-9 flex items-center justify-center border-b cursor-pointer hover:bg-black/[0.05] dark:hover:bg-white/[0.08]"
+                style={{ borderColor: 'var(--border-hairline)', color: 'var(--text-primary)' }}
+                aria-label="Zoom out map"
+                title="Zoom out"
+              >
+                <Minus className="w-3.5 h-3.5 lg:w-4 lg:h-4" />
+              </button>
               <button
                 type="button"
                 onClick={handleResetToCurrentStep}
-                className="inline-flex items-center gap-1 px-2 py-1 rounded-md text-[10.5px] font-medium cursor-pointer transition-opacity hover:opacity-90"
-                style={{
-                  backgroundColor: 'var(--accent)',
-                  color: 'var(--accent-contrast)',
-                }}
+                className="w-8 h-8 lg:w-9 lg:h-9 flex items-center justify-center cursor-pointer hover:bg-black/[0.05] dark:hover:bg-white/[0.08]"
+                style={{ color: 'var(--accent)' }}
+                aria-label="Center on current journey step"
+                title="Center on Current Step"
               >
-                <Crosshair className="w-3 h-3" />
-                <span>
-                  {geoGraph.nextUnreadEpisodeNum
-                    ? `Ep ${geoGraph.nextUnreadEpisodeNum} · ${activeLocName.split(' ')[0]}`
-                    : 'Current Step'}
-                </span>
-              </button>
-
-              <button
-                type="button"
-                onClick={() => setRevelationsOnly((v) => !v)}
-                aria-pressed={revelationsOnly}
-                className="inline-flex items-center gap-1 px-2 py-1 rounded-md border text-[10.5px] font-medium cursor-pointer transition-colors"
-                style={{
-                  backgroundColor: revelationsOnly ? 'var(--accent-soft)' : 'var(--bg-canvas)',
-                  borderColor: revelationsOnly ? 'var(--accent)' : 'var(--border-hairline)',
-                  color: revelationsOnly ? 'var(--accent)' : 'var(--text-secondary)',
-                }}
-                title="Highlight locations where Quran ayahs were directly revealed"
-              >
-                <Sparkles className="w-3 h-3" />
-                <span>Revelations</span>
+                <Navigation className="w-3.5 h-3.5" />
               </button>
             </div>
+          </div>
 
-            {/* Compact Region Switcher accessible on all viewports including mobile */}
-            <div
-              className="flex sm:hidden items-center gap-1 pt-0.5 border-t text-[10.5px]"
-              style={{ borderColor: 'var(--border-hairline)' }}
-            >
+          {/* Muted Single-Line Legend Footer strictly OUTSIDE & BELOW the map border */}
+          <footer
+            className="px-3 sm:px-4 py-1.5 border-t border-b md:border-b-0 flex flex-wrap items-center justify-between gap-2 text-[11px] shrink-0"
+            style={{
+              backgroundColor: 'var(--bg-surface)',
+              borderColor: 'var(--border-hairline)',
+              color: 'var(--text-muted)',
+            }}
+          >
+            <div className="flex items-center gap-3">
+              <span className="inline-flex items-center gap-1.5">
+                <span
+                  className="w-2 h-2 rounded-full shrink-0"
+                  style={{ backgroundColor: palette.nodeDoneFill }}
+                />
+                Completed
+              </span>
+              <span className="inline-flex items-center gap-1.5">
+                <span
+                  className="w-2 h-2 rounded-full border-2 shrink-0"
+                  style={{ borderColor: palette.nodeActiveStroke }}
+                />
+                Active
+              </span>
+              <span className="inline-flex items-center gap-1.5">
+                <span
+                  className="w-2 h-2 rounded-full border shrink-0"
+                  style={{
+                    backgroundColor: palette.nodeMistFill,
+                    borderColor: palette.nodeMistStroke,
+                  }}
+                />
+                Unread
+              </span>
+            </div>
+
+            <div className="hidden sm:flex items-center gap-1">
               {(
                 [
                   { id: 'overview', label: 'Arabia' },
                   { id: 'makkah', label: 'Makkah' },
                   { id: 'madinah', label: 'Madinah' },
                 ] as const
-              ).map((r) => (
-                <button
-                  key={r.id}
-                  type="button"
-                  onClick={() => (r.id === 'overview' ? handleReturnOverview() : enterRegionFocus(r.id))}
-                  className="px-2 py-0.5 rounded font-medium cursor-pointer transition-colors"
-                  style={{
-                    backgroundColor: effectiveRegion === r.id ? 'var(--accent-soft)' : 'transparent',
-                    color: effectiveRegion === r.id ? 'var(--accent)' : 'var(--text-muted)',
-                  }}
-                >
-                  {r.label}
-                </button>
-              ))}
+              ).map((r) => {
+                const active = effectiveRegion === r.id;
+                return (
+                  <button
+                    key={r.id}
+                    type="button"
+                    onClick={() =>
+                      r.id === 'overview' ? handleReturnOverview() : enterRegionFocus(r.id)
+                    }
+                    className="px-2 py-0.5 rounded font-medium cursor-pointer transition-colors"
+                    style={{
+                      backgroundColor: active ? 'var(--accent-soft)' : 'transparent',
+                      color: active ? 'var(--accent)' : 'var(--text-muted)',
+                    }}
+                  >
+                    {r.label}
+                  </button>
+                );
+              })}
             </div>
-
-            {loading && (
-              <p className="text-[10.5px]" style={{ color: 'var(--text-muted)' }}>
-                Loading complete timeline across Arabia…
-              </p>
-            )}
-          </div>
-
-          {/* TOP-RIGHT OVERLAY: Glassmorphic Zoom & Reset to Current Step Controls */}
-          <div
-            onPointerDown={(e) => e.stopPropagation()}
-            className="absolute top-2.5 right-2.5 z-20 flex flex-col rounded-xl border overflow-hidden shadow-sm backdrop-blur-md"
-            style={{
-              backgroundColor: palette.glassBg,
-              borderColor: 'var(--border-hairline)',
-            }}
-          >
-            <button
-              type="button"
-              onClick={() => handleZoomBy(1.28)}
-              className="w-9 h-9 flex items-center justify-center border-b cursor-pointer hover:bg-black/[0.04] dark:hover:bg-white/[0.05]"
-              style={{ borderColor: 'var(--border-hairline)', color: 'var(--text-primary)' }}
-              aria-label="Zoom in map"
-              title="Zoom in"
-            >
-              <Plus className="w-4 h-4" />
-            </button>
-            <button
-              type="button"
-              onClick={() => handleZoomBy(0.78)}
-              className="w-9 h-9 flex items-center justify-center border-b cursor-pointer hover:bg-black/[0.04] dark:hover:bg-white/[0.05]"
-              style={{ borderColor: 'var(--border-hairline)', color: 'var(--text-primary)' }}
-              aria-label="Zoom out map"
-              title="Zoom out"
-            >
-              <Minus className="w-4 h-4" />
-            </button>
-            <button
-              type="button"
-              onClick={handleResetToCurrentStep}
-              className="w-9 h-9 flex items-center justify-center cursor-pointer hover:bg-black/[0.04] dark:hover:bg-white/[0.05]"
-              style={{ color: 'var(--accent)' }}
-              aria-label="Reset to current journey step"
-              title="Reset to Current Step"
-            >
-              <Navigation className="w-3.5 h-3.5" />
-            </button>
-          </div>
-
-          {/* BOTTOM-LEFT OVERLAY: Semantic Quick Region Switch + Cartographic Key */}
-          <div
-            onPointerDown={(e) => e.stopPropagation()}
-            className="hidden sm:flex flex-wrap items-center gap-2.5 absolute bottom-3 left-3 z-20 px-3 py-1.5 rounded-xl border text-[11px] backdrop-blur-md"
-            style={{
-              backgroundColor: palette.glassBg,
-              borderColor: 'var(--border-hairline)',
-              color: 'var(--text-secondary)',
-            }}
-          >
-            <button
-              type="button"
-              onClick={handleReturnOverview}
-              className={`px-2 py-0.5 rounded-md font-medium cursor-pointer transition-colors ${
-                effectiveRegion === 'overview' ? '' : 'hover:opacity-80'
-              }`}
-              style={{
-                backgroundColor:
-                  effectiveRegion === 'overview' ? 'var(--accent-soft)' : 'transparent',
-                color: effectiveRegion === 'overview' ? 'var(--accent)' : 'var(--text-muted)',
-              }}
-            >
-              Overview
-            </button>
-            <button
-              type="button"
-              onClick={() => enterRegionFocus('makkah')}
-              className="px-2 py-0.5 rounded-md font-medium cursor-pointer transition-colors hover:opacity-80"
-              style={{
-                backgroundColor:
-                  effectiveRegion === 'makkah' ? 'var(--accent-soft)' : 'transparent',
-                color: effectiveRegion === 'makkah' ? 'var(--accent)' : 'var(--text-muted)',
-              }}
-            >
-              Makkah Sites
-            </button>
-            <button
-              type="button"
-              onClick={() => enterRegionFocus('madinah')}
-              className="px-2 py-0.5 rounded-md font-medium cursor-pointer transition-colors hover:opacity-80"
-              style={{
-                backgroundColor:
-                  effectiveRegion === 'madinah' ? 'var(--accent-soft)' : 'transparent',
-                color: effectiveRegion === 'madinah' ? 'var(--accent)' : 'var(--text-muted)',
-              }}
-            >
-              Madinah Sites
-            </button>
-
-            <span aria-hidden="true" style={{ color: 'var(--border-strong)' }}>
-              |
-            </span>
-
-            <span className="inline-flex items-center gap-1.5">
-              <span
-                className="w-2.5 h-2.5 rounded-full"
-                style={{ backgroundColor: palette.nodeDoneFill }}
-              />
-              Completed
-            </span>
-            <span className="inline-flex items-center gap-1.5">
-              <span
-                className="w-2.5 h-2.5 rounded-full border-2"
-                style={{ borderColor: palette.nodeActiveStroke }}
-              />
-              Active
-            </span>
-            <span className="inline-flex items-center gap-1.5">
-              <span
-                className="w-2.5 h-2.5 rounded-full border"
-                style={{
-                  backgroundColor: palette.nodeMistFill,
-                  borderColor: palette.nodeMistStroke,
-                }}
-              />
-              Unexplored
-            </span>
-          </div>
+          </footer>
         </div>
 
-        {/* LOCATION DOSSIER PANEL (Slim side panel on tablet/desktop, compact bottom sheet on mobile) */}
-        {selectedNode && (
+        {/* DOCKED LOCATION DOSSIER (Natural flow below map on portrait; right split on landscape & desktop) */}
+        {dockedNode && (
           <aside
-            className="relative z-30 w-full md:w-[305px] lg:w-[330px] shrink-0 max-h-[340px] md:max-h-none md:h-[470px] lg:h-[500px] border-t md:border-t-0 md:border-l flex flex-col animate-slide-up md:animate-slide-right"
+            className="seerah-dossier-panel relative z-10 shrink-0 flex flex-col border-t md:border-t-0"
             style={{
               backgroundColor: 'var(--bg-elevated)',
               borderColor: 'var(--border-hairline)',
             }}
-            aria-label={`${selectedNode.location.nameEn} dossier`}
+            aria-label={`${dockedNode.location.nameEn} dossier`}
           >
             {/* Dossier Header */}
             <div
-              className="px-4 py-3 border-b flex items-start justify-between gap-2.5 shrink-0"
+              className="px-4 py-2.5 sm:py-3 border-b flex items-start justify-between gap-2.5 shrink-0"
               style={{ borderColor: 'var(--border-hairline)' }}
             >
               <div className="min-w-0">
                 <p
                   dir="rtl"
                   lang="ar"
-                  className="font-arabic-amiri text-lg leading-snug"
+                  className="font-arabic-amiri text-base sm:text-lg leading-snug"
                   style={{ color: 'var(--accent)' }}
                 >
-                  {selectedNode.location.nameAr}
+                  {dockedNode.location.nameAr}
                 </p>
-                <h3
-                  className="font-editorial text-base font-medium leading-snug mt-0.5"
+                <h2
+                  className="font-editorial text-sm sm:text-base font-medium leading-snug"
                   style={{ color: 'var(--text-primary)' }}
                 >
-                  {selectedNode.location.nameEn}
-                </h3>
+                  {dockedNode.location.nameEn}
+                </h2>
                 <p className="text-[10.5px] mt-0.5" style={{ color: 'var(--text-muted)' }}>
-                  {selectedNode.location.regionLabel}
+                  {dockedNode.location.regionLabel}
                 </p>
               </div>
+
+              {/* Portrait-only Expand Full List / Show Map toggle */}
               <button
                 type="button"
-                onClick={handleCloseDossier}
-                className="min-w-[32px] min-h-[32px] rounded-lg flex items-center justify-center cursor-pointer hover:bg-black/5 dark:hover:bg-white/5 shrink-0"
-                style={{ color: 'var(--text-muted)' }}
-                aria-label="Close location dossier"
+                onClick={() => setMobileListExpanded((v) => !v)}
+                className="seerah-portrait-only md:hidden shrink-0 inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border text-[11px] font-medium cursor-pointer"
+                style={{
+                  backgroundColor: 'var(--bg-canvas)',
+                  borderColor: 'var(--border-strong)',
+                  color: 'var(--accent)',
+                }}
               >
-                <X className="w-4 h-4" />
+                {mobileListExpanded ? (
+                  <>
+                    <MapIcon className="w-3.5 h-3.5" />
+                    <span>Show Map</span>
+                  </>
+                ) : (
+                  <>
+                    <List className="w-3.5 h-3.5" />
+                    <span>Expand List</span>
+                  </>
+                )}
               </button>
             </div>
 
-            {/* Sibling Local Waypoints Strip when inspecting Makkah or Madinah Sanctuary */}
-            {getRegionParentForLocation(selectedNode.location.id) && (
-              <div
-                className="px-4 py-2 border-b flex flex-wrap items-center gap-1.5 shrink-0"
-                style={{
-                  backgroundColor: 'var(--bg-surface)',
-                  borderColor: 'var(--border-hairline)',
-                }}
-              >
-                {(getRegionParentForLocation(selectedNode.location.id) === 'makkah'
-                  ? makkahLocalNodes
-                  : madinahLocalNodes
-                ).map((sibling) => {
-                  const active = sibling.location.id === selectedNode.location.id;
-                  return (
-                    <button
-                      key={sibling.location.id}
-                      type="button"
-                      onClick={() => selectLocation(sibling)}
-                      className="shrink-0 px-2 py-1 rounded-md text-[10.5px] font-medium border cursor-pointer transition-colors"
-                      style={{
-                        backgroundColor: active ? 'var(--accent)' : 'var(--bg-elevated)',
-                        borderColor: active ? 'var(--accent)' : 'var(--border-hairline)',
-                        color: active ? 'var(--accent-contrast)' : 'var(--text-secondary)',
-                      }}
-                    >
-                      {sibling.location.shortNameEn}
-                    </button>
-                  );
-                })}
-              </div>
-            )}
+            {/* Horizontal Scrollable Sub-Site / Territory Pills (Always accessible without obscuring map) */}
+            <div
+              className="px-3 sm:px-4 py-2 border-b flex items-center gap-1.5 overflow-x-auto no-scrollbar shrink-0"
+              style={{
+                backgroundColor: 'var(--bg-surface)',
+                borderColor: 'var(--border-hairline)',
+              }}
+            >
+              {dossierPillNodes.map((pillNode) => {
+                const active = pillNode.location.id === dockedNode.location.id;
+                return (
+                  <button
+                    key={pillNode.location.id}
+                    type="button"
+                    onClick={() => selectLocation(pillNode)}
+                    className="shrink-0 inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-[11px] font-medium border cursor-pointer transition-colors whitespace-nowrap"
+                    style={{
+                      backgroundColor: active ? 'var(--accent)' : 'var(--bg-elevated)',
+                      borderColor: active ? 'var(--accent)' : 'var(--border-hairline)',
+                      color: active ? 'var(--accent-contrast)' : 'var(--text-secondary)',
+                    }}
+                  >
+                    {pillNode.isFullyCompleted && (
+                      <Check className="w-2.5 h-2.5 shrink-0 opacity-90" />
+                    )}
+                    <span>{pillNode.location.shortNameEn}</span>
+                  </button>
+                );
+              })}
+            </div>
 
-            {/* Scrollable Body */}
-            <div ref={dossierScrollRef} className="flex-1 overflow-y-auto px-4 py-3.5 space-y-3.5">
+            {/* Independently Scrollable Body (pb-24 on portrait mobile so bottom nav never clips cards) */}
+            <div
+              ref={dossierScrollRef}
+              className="flex-1 min-h-0 overflow-y-auto px-4 py-3 pb-[calc(6rem+env(safe-area-inset-bottom,0px))] md:pb-5 space-y-3"
+            >
               <p className="text-xs leading-relaxed" style={{ color: 'var(--text-secondary)' }}>
-                {selectedNode.location.significance}
+                {dockedNode.location.significance}
               </p>
 
               {/* Typographic Stats Line */}
               <div
-                className="py-2.5 px-3 rounded-xl border text-[11.5px] tabular-nums flex flex-wrap items-center gap-x-2 gap-y-1"
+                className="py-2 px-3 rounded-xl border text-[11px] tabular-nums flex flex-wrap items-center gap-x-2 gap-y-1"
                 style={{
                   backgroundColor: 'var(--bg-surface)',
                   borderColor: 'var(--border-hairline)',
@@ -2313,7 +2416,7 @@ export const SeerahJourneyMap: React.FC<SeerahJourneyMapProps> = ({
               >
                 <span>
                   <strong style={{ color: 'var(--text-primary)' }}>
-                    {selectedNode.events.length}
+                    {dockedNode.events.length}
                   </strong>{' '}
                   Events
                 </span>
@@ -2322,7 +2425,7 @@ export const SeerahJourneyMap: React.FC<SeerahJourneyMapProps> = ({
                 </span>
                 <span>
                   <strong style={{ color: 'var(--text-primary)' }}>
-                    {selectedNode.episodeNumbers.length}
+                    {dockedNode.episodeNumbers.length}
                   </strong>{' '}
                   Episodes
                 </span>
@@ -2331,7 +2434,7 @@ export const SeerahJourneyMap: React.FC<SeerahJourneyMapProps> = ({
                 </span>
                 <span>
                   <strong style={{ color: 'var(--accent)' }}>
-                    {selectedNode.revealedHereCount}
+                    {dockedNode.revealedHereCount}
                   </strong>{' '}
                   Direct Revelations
                 </span>
@@ -2350,23 +2453,23 @@ export const SeerahJourneyMap: React.FC<SeerahJourneyMapProps> = ({
                     style={{ color: 'var(--text-muted)' }}
                   />
                   <p className="text-xs font-medium" style={{ color: 'var(--text-secondary)' }}>
-                    {revelationsOnly && selectedNode.events.length > 0
+                    {revelationsOnly && dockedNode.events.length > 0
                       ? 'No direct Quranic revelation markers are tagged at this exact waypoint.'
                       : 'No Seerah events mapped to this landmark yet in the loaded dataset.'}
                   </p>
-                  {revelationsOnly && selectedNode.events.length > 0 && (
+                  {revelationsOnly && dockedNode.events.length > 0 && (
                     <button
                       type="button"
                       onClick={() => setRevelationsOnly(false)}
                       className="text-xs font-medium underline cursor-pointer"
                       style={{ color: 'var(--accent)' }}
                     >
-                      Show all {selectedNode.events.length} events here
+                      Show all {dockedNode.events.length} events here
                     </button>
                   )}
                 </div>
               ) : (
-                <div className="space-y-3">
+                <div className="space-y-2.5">
                   {displayedEvents.map((ev) => {
                     const epNums = getEpisodeNumbersForEvent(ev);
                     const primaryEp = epNums[0] ?? null;
@@ -2378,7 +2481,7 @@ export const SeerahJourneyMap: React.FC<SeerahJourneyMapProps> = ({
                     return (
                       <article
                         key={ev.event_id}
-                        className="rounded-xl border p-3.5 space-y-2.5 transition-colors"
+                        className="rounded-xl border p-3 space-y-2 transition-colors"
                         style={{
                           backgroundColor: isDone ? 'var(--bg-surface)' : 'var(--bg-canvas)',
                           borderColor: isDone ? 'var(--accent)' : 'var(--border-hairline)',
@@ -2393,12 +2496,12 @@ export const SeerahJourneyMap: React.FC<SeerahJourneyMapProps> = ({
                               {primaryEp !== null ? `Ep ${primaryEp}` : ev.era_label}
                               {ev.date_hijri_approx ? ` · ${ev.date_hijri_approx}` : ''}
                             </p>
-                            <h4
+                            <h3
                               className="font-editorial text-sm font-medium leading-snug mt-0.5"
                               style={{ color: 'var(--text-primary)' }}
                             >
                               {ev.title}
-                            </h4>
+                            </h3>
                           </div>
                           <button
                             type="button"
@@ -2409,7 +2512,7 @@ export const SeerahJourneyMap: React.FC<SeerahJourneyMapProps> = ({
                                 onToggleEventComplete(ev.event_id);
                               }
                             }}
-                            className="shrink-0 min-h-[30px] px-2.5 rounded-lg border text-[11px] font-medium inline-flex items-center gap-1 cursor-pointer transition-colors"
+                            className="shrink-0 min-h-[28px] px-2.5 rounded-lg border text-[11px] font-medium inline-flex items-center gap-1 cursor-pointer transition-colors"
                             style={{
                               backgroundColor: isDone
                                 ? 'var(--accent-soft)'
@@ -2424,7 +2527,7 @@ export const SeerahJourneyMap: React.FC<SeerahJourneyMapProps> = ({
                             }
                           >
                             <Check className="w-3 h-3" />
-                            <span>{isDone ? 'Completed' : 'Mark Done'}</span>
+                            <span>{isDone ? 'Done' : 'Mark Done'}</span>
                           </button>
                         </div>
 
@@ -2444,7 +2547,7 @@ export const SeerahJourneyMap: React.FC<SeerahJourneyMapProps> = ({
                                 key={`${lv.verse_key}-${idx}`}
                                 type="button"
                                 onClick={() => onJumpToVerse(lv.surah_number, lv.ayah_number)}
-                                className="inline-flex items-center gap-1 px-2 py-1 rounded-md text-[10.5px] font-medium cursor-pointer hover:opacity-85"
+                                className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[10.5px] font-medium cursor-pointer hover:opacity-85"
                                 style={{
                                   backgroundColor: 'var(--link-revealed-bg)',
                                   color: 'var(--link-revealed)',
@@ -2457,10 +2560,12 @@ export const SeerahJourneyMap: React.FC<SeerahJourneyMapProps> = ({
                           </div>
                         )}
 
-                        <div className="pt-1 flex items-center justify-end">
+                        <div className="pt-0.5 flex items-center justify-end">
                           <button
                             type="button"
-                            onClick={() => onOpenEpisodeReader(ev.event_id, buildSnapshot())}
+                            onClick={() =>
+                              onOpenEpisodeReader(ev.event_id, buildSnapshot(dockedNode.location.id))
+                            }
                             className="inline-flex items-center gap-1 text-xs font-medium cursor-pointer hover:underline"
                             style={{ color: 'var(--accent)' }}
                           >
@@ -2476,54 +2581,6 @@ export const SeerahJourneyMap: React.FC<SeerahJourneyMapProps> = ({
             </div>
           </aside>
         )}
-      </div>
-
-      {/* Quick Waypoint Strip below map for rapid tap access on small phones & tablets */}
-      <div className="flex items-center gap-2 overflow-x-auto pb-1">
-        <span
-          className="text-[11px] font-medium shrink-0 pr-1"
-          style={{ color: 'var(--text-muted)' }}
-        >
-          {effectiveRegion === 'makkah'
-            ? 'Makkah Sites:'
-            : effectiveRegion === 'madinah'
-            ? 'Madinah Sites:'
-            : 'Territories:'}
-        </span>
-        {visibleNodes
-          .filter((n) => n.events.length > 0 || n.location.id === 'makkah' || n.location.id === 'madinah')
-          .sort((a, b) => a.firstOrderIndex - b.firstOrderIndex)
-          .map((node) => {
-            const isSelected = selectedLocId === node.location.id;
-            return (
-              <button
-                key={node.location.id}
-                type="button"
-                onClick={() => selectLocation(node)}
-                className="shrink-0 inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border text-xs font-medium cursor-pointer transition-colors hover:border-[var(--accent)]"
-                style={{
-                  backgroundColor:
-                    isSelected || node.isCurrentActive
-                      ? 'var(--accent-soft)'
-                      : 'var(--bg-elevated)',
-                  borderColor:
-                    isSelected || node.isCurrentActive
-                      ? 'var(--accent)'
-                      : 'var(--border-hairline)',
-                  color:
-                    isSelected || node.isCurrentActive ? 'var(--accent)' : 'var(--text-primary)',
-                }}
-              >
-                {node.isFullyCompleted && (
-                  <Check className="w-3 h-3 shrink-0" style={{ color: 'var(--accent)' }} />
-                )}
-                <span>{node.location.shortNameEn}</span>
-                <span className="text-[10.5px] tabular-nums opacity-70">
-                  ({node.events.length})
-                </span>
-              </button>
-            );
-          })}
       </div>
     </div>
   );
