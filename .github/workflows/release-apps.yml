@@ -191,6 +191,15 @@ jobs:
           if (Test-Path package-lock.json) { npm ci --legacy-peer-deps } else { npm install --legacy-peer-deps }
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
+      - name: Build Web App
+        shell: pwsh
+        env:
+          VITE_APP_VERSION: ${{ needs.prepare-release.outputs.app_version }}
+        run: |
+          $ErrorActionPreference = "Stop"
+          npm run build
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
       - name: Prepare & Self-Test Tauri Signing Key
         id: prep-key
         shell: pwsh
@@ -201,7 +210,6 @@ jobs:
           $ErrorActionPreference = "Stop"
           $raw = $env:RAW_KEY.TrimStart([char]0xFEFF).Trim().Trim('"').Trim("'")
 
-          # Determine base64 candidates (handles raw 2-line minisign OR base64 with/without padding/whitespace)
           $candidates = @()
           if ($raw.StartsWith("untrusted comment:")) {
             if ($raw -match "public key") {
@@ -214,7 +222,6 @@ jobs:
             $candidates += @{ mode = "raw-minisign"; value = $normalized }
           } else {
             $compact = ($raw -replace '\s+', '')
-            # Safe check without exposing the secret
             $padded = $compact
             while ($padded.Length % 4 -ne 0) { $padded += "=" }
             try {
@@ -231,7 +238,6 @@ jobs:
             $candidates += @{ mode = "b64-padded"; value = $padded }
           }
 
-          # Self-test each candidate against Tauri CLI signer on a tiny temp file
           $probeFile = Join-Path $env:RUNNER_TEMP "probe.txt"
           [System.IO.File]::WriteAllText($probeFile, "bayan-sign-probe")
           $keyPath = Join-Path $env:RUNNER_TEMP "bayan.key"
@@ -239,10 +245,7 @@ jobs:
           $winner = $null
 
           foreach ($c in $candidates) {
-            [System.IO.File]::WriteAllText($keyPath, $c.value, $utf8NoBom)
-            $env:TAURI_SIGNING_PRIVATE_KEY = $keyPath
             if ($env:KEY_PASS) { $env:TAURI_SIGNING_PRIVATE_KEY_PASSWORD = $env:KEY_PASS } else { Remove-Item Env:TAURI_SIGNING_PRIVATE_KEY_PASSWORD -ErrorAction SilentlyContinue }
-            # tauri signer sign requires the literal key string, so test with literal value directly
             $env:TAURI_SIGNING_PRIVATE_KEY = $c.value
             & npx --no-install tauri signer sign $probeFile *> $null
             if ($LASTEXITCODE -eq 0) {
@@ -275,5 +278,6 @@ jobs:
           releaseBody: Automated signed Bayan release for ${{ needs.prepare-release.outputs.tag }}.
           releaseDraft: false
           prerelease: ${{ needs.prepare-release.outputs.prerelease == 'true' }}
-          includeUpdaterJson: true
+          uploadUpdaterJson: true
+          updaterJsonPreferNsis: true
           args: --bundles nsis
