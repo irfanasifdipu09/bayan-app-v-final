@@ -85,11 +85,11 @@ jobs:
         run: |
           set -euo pipefail
           export APP_VERSION="${APP_VERSION:-1.0.0}"
-          export VERSION_CODE="$(node -e 'const p=(process.env.APP_VERSION.split("-")[0].split(".").map(x=>parseInt(x,10)||0)); console.log(p[0]*10000+p[1]*100+p[2]);')"
           node <<'NODE'
           const fs = require('fs');
           const version = process.env.APP_VERSION || '1.0.0';
-          const versionCode = parseInt(process.env.VERSION_CODE, 10) || 0;
+          const parts = version.split('-')[0].split('.').map(x => parseInt(x, 10) || 0);
+          const versionCode = parts[0] * 10000 + parts[1] * 100 + parts[2];
 
           for (const file of ['package.json', 'src-tauri/tauri.conf.json']) {
             const json = JSON.parse(fs.readFileSync(file, 'utf8'));
@@ -142,6 +142,8 @@ jobs:
         env:
           VITE_APP_VERSION: ${{ needs.prepare-release.outputs.app_version }}
         run: |
+          echo "Stamped VITE_APP_VERSION=$VITE_APP_VERSION"
+          echo "package.json version: $(node -p "require('./package.json').version")"
           if [ -f package-lock.json ]; then npm ci --legacy-peer-deps; else npm install --legacy-peer-deps; fi
           npm run build
 
@@ -241,6 +243,8 @@ jobs:
           @'
           const fs = require('fs');
           const version = process.env.APP_VERSION || '1.0.0';
+          const parts = version.split('-')[0].split('.').map(x => parseInt(x, 10) || 0);
+          const versionCode = parts[0] * 10000 + parts[1] * 100 + parts[2];
           for (const file of ['package.json', 'src-tauri/tauri.conf.json']) {
             const json = JSON.parse(fs.readFileSync(file, 'utf8'));
             json.version = version;
@@ -249,7 +253,11 @@ jobs:
           let cargo = fs.readFileSync('src-tauri/Cargo.toml', 'utf8');
           cargo = cargo.replace(/(\[package\][\s\S]*?^version\s*=\s*")[^"]*(")/m, (m, a, b) => a + version + b);
           fs.writeFileSync('src-tauri/Cargo.toml', cargo);
-          console.log('Stamped version=' + version);
+          let gradle = fs.readFileSync('android/app/build.gradle', 'utf8');
+          gradle = gradle.replace(/^(\s*versionCode\s+)\d+/m, '$1' + versionCode);
+          gradle = gradle.replace(/^(\s*versionName\s+")[^"]*(")/m, '$1' + version + '$2');
+          fs.writeFileSync('android/app/build.gradle', gradle);
+          console.log('Stamped version=' + version + ' versionCode=' + versionCode);
           '@ | node -
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
@@ -281,6 +289,8 @@ jobs:
           VITE_APP_VERSION: ${{ needs.prepare-release.outputs.app_version }}
         run: |
           $ErrorActionPreference = "Stop"
+          Write-Host "Stamped VITE_APP_VERSION=$env:VITE_APP_VERSION"
+          Write-Host "package.json version: $((Get-Content package.json -Raw | ConvertFrom-Json).version)"
           npm run build
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
