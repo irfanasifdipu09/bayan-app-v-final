@@ -19,7 +19,7 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       tag: ${{ steps.set-tag.outputs.tag }}
-      version: ${{ steps.set-tag.outputs.version }}
+      app_version: ${{ steps.set-tag.outputs.app_version }}
       prerelease: ${{ steps.set-tag.outputs.prerelease }}
     steps:
       - uses: actions/checkout@v4
@@ -35,45 +35,47 @@ jobs:
             IS_PRERELEASE="false"
           else
             TAG="${INPUT_TAG:-dev-latest}"
-            IS_PRERELEASE="true"
+            if [[ "${TAG}" =~ ^app-v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+              IS_PRERELEASE="false"
+            else
+              IS_PRERELEASE="true"
+            fi
           fi
 
-          if [[ "${TAG}" == app-v* ]]; then
-            VERSION="${TAG#app-v}"
+          # Derive clean SemVer for VITE_APP_VERSION
+          if [[ "${TAG}" =~ ^app-v([0-9]+\.[0-9]+\.[0-9]+.*)$ ]]; then
+            APP_VER="${BASH_REMATCH[1]}"
+          elif [[ "${TAG}" =~ ^v([0-9]+\.[0-9]+\.[0-9]+.*)$ ]]; then
+            APP_VER="${BASH_REMATCH[1]}"
           else
-            VERSION="1.0.0-dev"
+            APP_VER="1.0.0"
           fi
 
-          echo "Selected Release Tag: [${TAG}] Version: [${VERSION}]"
+          echo "Selected tag=${TAG} app_version=${APP_VER} prerelease=${IS_PRERELEASE}"
           echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
-          echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
+          echo "app_version=${APP_VER}" >> "$GITHUB_OUTPUT"
           echo "prerelease=${IS_PRERELEASE}" >> "$GITHUB_OUTPUT"
 
           if ! gh release view "${TAG}" --repo "${GITHUB_REPOSITORY}" >/dev/null 2>&1; then
-            echo "Release ${TAG} does not exist. Creating..."
             if [ "${IS_PRERELEASE}" = "true" ]; then
               gh release create "${TAG}" \
                 --repo "${GITHUB_REPOSITORY}" \
                 --target "${GITHUB_SHA}" \
                 --title "Bayan ${TAG}" \
-                --notes "Automated Android and Windows build for ${TAG}" \
+                --notes "Automated Android & Windows OTA build for ${TAG}" \
                 --prerelease
             else
               gh release create "${TAG}" \
                 --repo "${GITHUB_REPOSITORY}" \
                 --target "${GITHUB_SHA}" \
                 --title "Bayan ${TAG}" \
-                --notes "Release ${TAG}"
+                --notes "Official Bayan release ${TAG}"
             fi
-          else
-            echo "Release ${TAG} already exists."
           fi
 
   build-android:
     needs: prepare-release
     runs-on: ubuntu-latest
-    env:
-      VITE_APP_VERSION: ${{ needs.prepare-release.outputs.version }}
     steps:
       - uses: actions/checkout@v4
 
@@ -86,11 +88,10 @@ jobs:
           distribution: 'temurin'
           java-version: '21'
 
-      - name: Install Android SDK 36 & Build Tools (pre-installed sdkmanager)
+      - name: Install Android SDK 36 & Build Tools
         run: |
-          SDKMANAGER=$(command -v sdkmanager || ls "$ANDROID_HOME"/cmdline-tools/*/bin/sdkmanager 2>/dev/null | head -n 1)
+          SDKMANAGER=$(command -v sdkmanager || ls "$ANDROID_HOME"/cmdline-tools/*/bin/sdkmanager | head -n 1)
           echo "Using sdkmanager: $SDKMANAGER"
-          test -n "$SDKMANAGER"
           yes | "$SDKMANAGER" --licenses >/dev/null 2>&1 || true
           "$SDKMANAGER" "platforms;android-36" "build-tools;36.0.0"
 
@@ -100,25 +101,29 @@ jobs:
           path: |
             ~/.gradle/caches
             ~/.gradle/wrapper
-          key: ${{ runner.os }}-gradle-cap8-sdk36-${{ hashFiles('package.json', 'package-lock.json') }}
+          key: ${{ runner.os }}-gradle-cap8-sdk36-${{ hashFiles('package.json', 'package-lock.json', 'android/build.gradle', 'android/app/build.gradle') }}
           restore-keys: |
             ${{ runner.os }}-gradle-cap8-sdk36-
             ${{ runner.os }}-gradle-
 
       - name: Install Web Deps & Build
+        env:
+          VITE_APP_VERSION: ${{ needs.prepare-release.outputs.app_version }}
         run: |
           if [ -f package-lock.json ]; then npm ci --legacy-peer-deps; else npm install --legacy-peer-deps; fi
           npm run build
 
-      - name: Zip Web Bundle (index.html at zip root)
+      - name: Package OTA Web Bundle (index.html at zip root)
         run: |
           mkdir -p release-out
-          rm -f release-out/bayan-web-bundle.zip
           (cd dist && zip -r ../release-out/bayan-web-bundle.zip .)
-          unzip -l release-out/bayan-web-bundle.zip | head -n 12
+          ls -lh release-out/bayan-web-bundle.zip
 
-      - name: Sync Capacitor 8 Android
+      - name: Sync Capacitor 8 Android & Pin SDK 36
         run: |
+          if [ ! -d "android" ]; then
+            npx cap add android
+          fi
           npx cap sync android
           if [ -f android/variables.gradle ]; then
             sed -i 's/minSdkVersion = .*/minSdkVersion = 24/' android/variables.gradle
@@ -126,7 +131,7 @@ jobs:
             sed -i 's/targetSdkVersion = .*/targetSdkVersion = 36/' android/variables.gradle
           fi
 
-      - name: Generate Native Android Icons from Logo
+      - name: Regenerate Native Android Icons from Logo
         run: |
           CMD_MAGICK=$(command -v magick || command -v convert || true)
           if [ -n "$CMD_MAGICK" ] && [ -f public/bayan-logo.png ]; then
@@ -135,9 +140,9 @@ jobs:
               dir="android/app/src/main/res/mipmap-${res%%:*}"
               size="${res#*:}"
               mkdir -p "$dir"
-              "$CMD_MAGICK" public/bayan-logo.png -resize "${size}!" "$dir/ic_launcher.png"
-              "$CMD_MAGICK" public/bayan-logo.png -resize "${size}!" "$dir/ic_launcher_round.png"
-              "$CMD_MAGICK" public/bayan-logo.png -resize "${size}!" "$dir/ic_launcher_foreground.png"
+              "$CMD_MAGICK" public/bayan-logo.png -resize "$size" "$dir/ic_launcher.png"
+              "$CMD_MAGICK" public/bayan-logo.png -resize "$size" "$dir/ic_launcher_round.png"
+              "$CMD_MAGICK" public/bayan-logo.png -resize "$size" "$dir/ic_launcher_foreground.png"
             done
           fi
 
@@ -146,24 +151,21 @@ jobs:
           cd android
           chmod +x gradlew
           ./gradlew assembleDebug --no-daemon || (echo "Transient network error — retrying in 15s..." && sleep 15 && ./gradlew assembleDebug --no-daemon)
-          mkdir -p ../release-out
           cp app/build/outputs/apk/debug/app-debug.apk ../release-out/Bayan-android-debug.apk
 
-      - name: Upload Web Bundle & APK directly to GitHub Release
+      - name: Upload APK & OTA Bundle directly to GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           gh release upload "${{ needs.prepare-release.outputs.tag }}" \
-            release-out/bayan-web-bundle.zip \
             release-out/Bayan-android-debug.apk \
+            release-out/bayan-web-bundle.zip \
             --repo "${{ github.repository }}" \
             --clobber
 
   build-windows:
     needs: prepare-release
     runs-on: windows-latest
-    env:
-      VITE_APP_VERSION: ${{ needs.prepare-release.outputs.version }}
     steps:
       - uses: actions/checkout@v4
 
@@ -173,37 +175,105 @@ jobs:
 
       - uses: dtolnay/rust-toolchain@stable
 
-      - name: Install Web Deps & Build
+      - name: Verify TAURI_SIGNING_PRIVATE_KEY Secret Exists
+        shell: pwsh
+        env:
+          HAS_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY != '' }}
+        run: |
+          if ($env:HAS_KEY -ne 'true') {
+            throw "TAURI_SIGNING_PRIVATE_KEY secret is missing! Add it in GitHub → Settings → Secrets and variables → Actions."
+          }
+
+      - name: Install Web Deps
         shell: pwsh
         run: |
           $ErrorActionPreference = "Stop"
           if (Test-Path package-lock.json) { npm ci --legacy-peer-deps } else { npm install --legacy-peer-deps }
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          npm run build
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
-      - name: Require Tauri Updater Signing Secret
+      - name: Prepare & Self-Test Tauri Signing Key
+        id: prep-key
         shell: pwsh
         env:
-          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          RAW_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          KEY_PASS: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         run: |
-          if ([string]::IsNullOrWhiteSpace($env:TAURI_SIGNING_PRIVATE_KEY)) {
-            Write-Error "TAURI_SIGNING_PRIVATE_KEY secret is missing. Updater artifacts and latest.json cannot be signed. Add the secret in repo Settings -> Secrets and variables -> Actions."
-            exit 1
+          $ErrorActionPreference = "Stop"
+          $raw = $env:RAW_KEY.TrimStart([char]0xFEFF).Trim().Trim('"').Trim("'")
+
+          # Determine base64 candidates (handles raw 2-line minisign OR base64 with/without padding/whitespace)
+          $candidates = @()
+          if ($raw.StartsWith("untrusted comment:")) {
+            if ($raw -match "public key") {
+              throw "TAURI_SIGNING_PRIVATE_KEY contains a PUBLIC key! Paste the PRIVATE key from ~/.tauri/bayan.key instead."
+            }
+            $normalized = $raw.Replace("`r`n", "`n").Replace("`r", "`n").TrimEnd() + "`n"
+            $b64 = [System.Convert]::ToBase64String([System.Text.Encoding]::UTF8.GetBytes($normalized))
+            $candidates += @{ mode = "encoded-raw-minisign"; value = $b64 }
+            $candidates += @{ mode = "encoded-raw-nopad"; value = $b64.TrimEnd('=') }
+            $candidates += @{ mode = "raw-minisign"; value = $normalized }
+          } else {
+            $compact = ($raw -replace '\s+', '')
+            # Safe check without exposing the secret
+            $padded = $compact
+            while ($padded.Length % 4 -ne 0) { $padded += "=" }
+            try {
+              $decoded = [System.Text.Encoding]::UTF8.GetString([System.Convert]::FromBase64String($padded))
+              if ($decoded -match "public key") {
+                throw "TAURI_SIGNING_PRIVATE_KEY contains a base64-encoded PUBLIC key! Paste the PRIVATE key from ~/.tauri/bayan.key instead."
+              }
+              Write-Host "Base64 decoded OK (starts with untrusted comment: $($decoded.StartsWith('untrusted comment:')))"
+            } catch {
+              Write-Host "Warning: input did not base64-decode cleanly as-is (len=$($compact.Length)); will test candidates."
+            }
+            $candidates += @{ mode = "b64-compact"; value = $compact }
+            $candidates += @{ mode = "b64-nopad"; value = $compact.TrimEnd('=') }
+            $candidates += @{ mode = "b64-padded"; value = $padded }
           }
-          Write-Host "TAURI_SIGNING_PRIVATE_KEY is set."
+
+          # Self-test each candidate against Tauri CLI signer on a tiny temp file
+          $probeFile = Join-Path $env:RUNNER_TEMP "probe.txt"
+          [System.IO.File]::WriteAllText($probeFile, "bayan-sign-probe")
+          $keyPath = Join-Path $env:RUNNER_TEMP "bayan.key"
+          $utf8NoBom = New-Object System.Text.UTF8Encoding $false
+          $winner = $null
+
+          foreach ($c in $candidates) {
+            [System.IO.File]::WriteAllText($keyPath, $c.value, $utf8NoBom)
+            $env:TAURI_SIGNING_PRIVATE_KEY = $keyPath
+            if ($env:KEY_PASS) { $env:TAURI_SIGNING_PRIVATE_KEY_PASSWORD = $env:KEY_PASS } else { Remove-Item Env:TAURI_SIGNING_PRIVATE_KEY_PASSWORD -ErrorAction SilentlyContinue }
+            # tauri signer sign requires the literal key string, so test with literal value directly
+            $env:TAURI_SIGNING_PRIVATE_KEY = $c.value
+            & npx --no-install tauri signer sign $probeFile *> $null
+            if ($LASTEXITCODE -eq 0) {
+              $winner = $c
+              break
+            }
+            Remove-Item "$probeFile.sig" -ErrorAction SilentlyContinue
+          }
+
+          Remove-Item $probeFile, "$probeFile.sig" -ErrorAction SilentlyContinue
+
+          if (-not $winner) {
+            throw "None of the normalized formats of TAURI_SIGNING_PRIVATE_KEY worked with 'tauri signer sign' (raw len=$($raw.Length)). Please re-copy the full output of 'cat ~/.tauri/bayan.key' into GitHub Secrets."
+          }
+
+          [System.IO.File]::WriteAllText($keyPath, $winner.value, $utf8NoBom)
+          Write-Host "Signing key verified OK (mode=$($winner.mode), len=$($winner.value.Length)). Secret value hidden."
+          "key_path=$keyPath" >> $env:GITHUB_OUTPUT
 
       - name: Build & Publish Tauri v2 Windows Installer (signed NSIS + latest.json)
         uses: tauri-apps/tauri-action@v1
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
-          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD || '' }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ steps.prep-key.outputs.key_path }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+          VITE_APP_VERSION: ${{ needs.prepare-release.outputs.app_version }}
         with:
           tagName: ${{ needs.prepare-release.outputs.tag }}
-          releaseName: 'Bayan ${{ needs.prepare-release.outputs.tag }}'
-          releaseBody: 'Automated Android and Windows build for ${{ needs.prepare-release.outputs.tag }}'
+          releaseName: Bayan ${{ needs.prepare-release.outputs.tag }}
+          releaseBody: Automated signed Bayan release for ${{ needs.prepare-release.outputs.tag }}.
           releaseDraft: false
           prerelease: ${{ needs.prepare-release.outputs.prerelease == 'true' }}
           includeUpdaterJson: true
-          args: '--bundles nsis'
+          args: --bundles nsis
