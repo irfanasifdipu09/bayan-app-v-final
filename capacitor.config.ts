@@ -7,6 +7,12 @@ const config: CapacitorConfig = {
   android: {
     allowMixedContent: false,
   },
+  plugins: {
+    CapacitorUpdater: {
+      // Manual, self-hosted OTA only (GitHub Releases). No Capgo Cloud account.
+      autoUpdate: false,
+    },
+  },
 };
 
 export default config;

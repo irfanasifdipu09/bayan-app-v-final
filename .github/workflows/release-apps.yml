@@ -2,8 +2,6 @@ name: Build Bayan Android & Windows
 
 on:
   push:
-    branches:
-      - main
     tags:
       - 'app-v*'
   workflow_dispatch:
@@ -21,6 +19,8 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       tag: ${{ steps.set-tag.outputs.tag }}
+      version: ${{ steps.set-tag.outputs.version }}
+      prerelease: ${{ steps.set-tag.outputs.prerelease }}
     steps:
       - uses: actions/checkout@v4
 
@@ -38,8 +38,16 @@ jobs:
             IS_PRERELEASE="true"
           fi
 
-          echo "Selected Release Tag: [${TAG}]"
+          if [[ "${TAG}" == app-v* ]]; then
+            VERSION="${TAG#app-v}"
+          else
+            VERSION="1.0.0-dev"
+          fi
+
+          echo "Selected Release Tag: [${TAG}] Version: [${VERSION}]"
           echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+          echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
+          echo "prerelease=${IS_PRERELEASE}" >> "$GITHUB_OUTPUT"
 
           if ! gh release view "${TAG}" --repo "${GITHUB_REPOSITORY}" >/dev/null 2>&1; then
             echo "Release ${TAG} does not exist. Creating..."
@@ -64,6 +72,8 @@ jobs:
   build-android:
     needs: prepare-release
     runs-on: ubuntu-latest
+    env:
+      VITE_APP_VERSION: ${{ needs.prepare-release.outputs.version }}
     steps:
       - uses: actions/checkout@v4
 
@@ -76,10 +86,11 @@ jobs:
           distribution: 'temurin'
           java-version: '21'
 
-      - name: Install Android SDK 36 & Build Tools
+      - name: Install Android SDK 36 & Build Tools (pre-installed sdkmanager)
         run: |
-          SDKMANAGER=$(command -v sdkmanager || ls "$ANDROID_HOME"/cmdline-tools/*/bin/sdkmanager | head -n 1)
+          SDKMANAGER=$(command -v sdkmanager || ls "$ANDROID_HOME"/cmdline-tools/*/bin/sdkmanager 2>/dev/null | head -n 1)
           echo "Using sdkmanager: $SDKMANAGER"
+          test -n "$SDKMANAGER"
           yes | "$SDKMANAGER" --licenses >/dev/null 2>&1 || true
           "$SDKMANAGER" "platforms;android-36" "build-tools;36.0.0"
 
@@ -99,12 +110,15 @@ jobs:
           if [ -f package-lock.json ]; then npm ci --legacy-peer-deps; else npm install --legacy-peer-deps; fi
           npm run build
 
-      - name: Initialize Capacitor 8 Android & Sync
+      - name: Zip Web Bundle (index.html at zip root)
         run: |
-          npm install --no-save --legacy-peer-deps @capacitor/core@^8 @capacitor/cli@^8 @capacitor/android@^8
-          if [ ! -d "android" ]; then
-            npx cap add android
-          fi
+          mkdir -p release-out
+          rm -f release-out/bayan-web-bundle.zip
+          (cd dist && zip -r ../release-out/bayan-web-bundle.zip .)
+          unzip -l release-out/bayan-web-bundle.zip | head -n 12
+
+      - name: Sync Capacitor 8 Android
+        run: |
           npx cap sync android
           if [ -f android/variables.gradle ]; then
             sed -i 's/minSdkVersion = .*/minSdkVersion = 24/' android/variables.gradle
@@ -121,9 +135,9 @@ jobs:
               dir="android/app/src/main/res/mipmap-${res%%:*}"
               size="${res#*:}"
               mkdir -p "$dir"
-              "$CMD_MAGICK" public/bayan-logo.png -resize "$size" "$dir/ic_launcher.png"
-              "$CMD_MAGICK" public/bayan-logo.png -resize "$size" "$dir/ic_launcher_round.png"
-              "$CMD_MAGICK" public/bayan-logo.png -resize "$size" "$dir/ic_launcher_foreground.png"
+              "$CMD_MAGICK" public/bayan-logo.png -resize "${size}!" "$dir/ic_launcher.png"
+              "$CMD_MAGICK" public/bayan-logo.png -resize "${size}!" "$dir/ic_launcher_round.png"
+              "$CMD_MAGICK" public/bayan-logo.png -resize "${size}!" "$dir/ic_launcher_foreground.png"
             done
           fi
 
@@ -135,18 +149,21 @@ jobs:
           mkdir -p ../release-out
           cp app/build/outputs/apk/debug/app-debug.apk ../release-out/Bayan-android-debug.apk
 
-      - name: Upload APK directly to GitHub Release
+      - name: Upload Web Bundle & APK directly to GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           gh release upload "${{ needs.prepare-release.outputs.tag }}" \
-            release-out/*.apk \
+            release-out/bayan-web-bundle.zip \
+            release-out/Bayan-android-debug.apk \
             --repo "${{ github.repository }}" \
             --clobber
 
   build-windows:
     needs: prepare-release
     runs-on: windows-latest
+    env:
+      VITE_APP_VERSION: ${{ needs.prepare-release.outputs.version }}
     steps:
       - uses: actions/checkout@v4
 
@@ -165,28 +182,28 @@ jobs:
           npm run build
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
-      - name: Initialize & Build Tauri v2 Windows Installer
-        shell: pwsh
-        run: |
-          $ErrorActionPreference = "Stop"
-          npm install --no-save --legacy-peer-deps @tauri-apps/cli@^2 @tauri-apps/api@^2
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          if (-not (Test-Path "src-tauri")) {
-            npx tauri init --ci -A "Bayan" -W "Bayan - Al-Quran & Seerah" -D "../dist" -P "http://localhost:5173" --before-dev-command "" --before-build-command ""
-            node -e "const fs=require('fs'); const p='src-tauri/tauri.conf.json'; const c=JSON.parse(fs.readFileSync(p,'utf8')); c.identifier='com.irfan.bayan'; fs.writeFileSync(p,JSON.stringify(c,null,2));"
-          }
-          if (Test-Path "public/bayan-logo.png") {
-            npx @tauri-apps/cli@^2 icon public/bayan-logo.png
-          }
-          npx tauri build --bundles nsis,msi
-          New-Item -ItemType Directory -Force -Path release-out | Out-Null
-          Get-ChildItem -Path "src-tauri/target/release/bundle" -Recurse -Include *.exe,*.msi | Copy-Item -Destination release-out/
-
-      - name: Upload Windows Installer directly to GitHub Release
+      - name: Require Tauri Updater Signing Secret
         shell: pwsh
         env:
-          GH_TOKEN: ${{ github.token }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
         run: |
-          $files = Get-ChildItem -Path "release-out" -File | ForEach-Object { $_.FullName }
-          if (-not $files -or $files.Count -eq 0) { throw "No installer files found in release-out/" }
-          gh release upload "${{ needs.prepare-release.outputs.tag }}" @files --repo "${{ github.repository }}" --clobber
+          if ([string]::IsNullOrWhiteSpace($env:TAURI_SIGNING_PRIVATE_KEY)) {
+            Write-Error "TAURI_SIGNING_PRIVATE_KEY secret is missing. Updater artifacts and latest.json cannot be signed. Add the secret in repo Settings -> Secrets and variables -> Actions."
+            exit 1
+          }
+          Write-Host "TAURI_SIGNING_PRIVATE_KEY is set."
+
+      - name: Build & Publish Tauri v2 Windows Installer (signed NSIS + latest.json)
+        uses: tauri-apps/tauri-action@v1
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD || '' }}
+        with:
+          tagName: ${{ needs.prepare-release.outputs.tag }}
+          releaseName: 'Bayan ${{ needs.prepare-release.outputs.tag }}'
+          releaseBody: 'Automated Android and Windows build for ${{ needs.prepare-release.outputs.tag }}'
+          releaseDraft: false
+          prerelease: ${{ needs.prepare-release.outputs.prerelease == 'true' }}
+          includeUpdaterJson: true
+          args: '--bundles nsis'

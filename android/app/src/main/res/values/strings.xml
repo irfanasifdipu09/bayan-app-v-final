@@ -1,0 +1,7 @@
+<?xml version='1.0' encoding='utf-8'?>
+<resources>
+    <string name="app_name">Bayan</string>
+    <string name="title_activity_main">Bayan</string>
+    <string name="package_name">com.irfan.bayan</string>
+    <string name="custom_url_scheme">com.irfan.bayan</string>
+</resources>
