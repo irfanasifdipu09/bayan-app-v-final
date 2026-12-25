@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { BookOpen, Clock, Bookmark, Settings, Menu, Loader2, Home, ScrollText, Download, ExternalLink, X, Check, RefreshCw } from 'lucide-react';
+import { BookOpen, Clock, Bookmark, Settings, Menu, Loader2, Home, ScrollText, X, Check, RefreshCw } from 'lucide-react';
 import type {
   AppSettings,
   AppSurahData,
@@ -30,8 +30,6 @@ import {
 import { STARTER_SEERAH_TIMELINE } from './data/starterSeerah';
 import { STARTER_SURAHS } from './data/starterSurahs';
 import {
-  checkForUpdates,
-  fetchAppUpdateInfo,
   getCacheNamespace,
   loadAllCachedSurahs,
   loadRegistry,
@@ -39,15 +37,27 @@ import {
   loadSeerahTimeline,
   loadSurah,
   loadSurahIndex,
-  markAutoUpdateChecked,
+  normalizeResolvedDataVersion,
   purgeStarterCache,
   readCachedContentSnapshot,
   readPersistedSourceConfig,
-  runDeltaSync,
-  shouldRunAutoUpdateCheck,
   writePersistedSourceConfig,
 } from './services/dataSource';
-import { notifyOtaAppReady, checkForOtaUpdate, downloadAndPrepareOtaUpdate, applyAndRestart, type OtaUpdateInfo } from './services/otaUpdater';
+import {
+  applyStagedUpdateAndRestart,
+  dismissDataUpdatePill,
+  startSilentUpdateListeners,
+  subscribeSilentUpdates,
+  type SilentUpdateState,
+} from './services/silentUpdateManager';
+import {
+  consumePendingSessionRestore,
+  mapQuranModeToSession,
+  readLiveHadithSessionState,
+  readLiveSeerahSessionState,
+  saveSessionBeforeRestart,
+  setPendingSeerahRestore,
+} from './services/sessionRestore';
 import { getUserState, setUserState } from './services/db';
 import { DEFAULT_SETTINGS, recordAyahRead, updateReadingStreak } from './utils/study';
 import { DEFAULT_PRAYER_SETTINGS } from './services/prayerService';
@@ -71,7 +81,7 @@ import {
   normalizeBookmarksWithFolders,
 } from './utils/bookmarkStore';
 
-import { DEFAULT_PROXY_PASSCODE, DEFAULT_PROXY_URL, CURRENT_APP_VERSION } from './config/dataConfig';
+import { DEFAULT_PROXY_PASSCODE, DEFAULT_PROXY_URL } from './config/dataConfig';
 
 function getInitialSettings(): AppSettings {
   const persisted = readPersistedSourceConfig();
@@ -167,20 +177,25 @@ function StudyApp() {
   const [registry, setRegistry] = useState<RegistryPayload>(STARTER_REGISTRY);
   const [dataVersion, setDataVersion] = useState<string>(STARTER_DATA_VERSION);
 
-  // Auto-update banner & silent delta sync toast
-  const [appUpdate, setAppUpdate] = useState<AppUpdateInfo | null>(null);
-  const [otaUpdateReady, setOtaUpdateReady] = useState<OtaUpdateInfo | null>(null);
-  const [pendingOtaBundle, setPendingOtaBundle] = useState<unknown | null>(null);
-  const [otaInstalling, setOtaInstalling] = useState(false);
-  const [dismissedAppUpdateTag, setDismissedAppUpdateTag] = useState<string | null>(() => {
-    try {
-      return localStorage.getItem('qs_dismissed_app_update_v1');
-    } catch {
-      return null;
-    }
+  // Silent background updater state & one-shot post-relaunch toast
+  const [silentUpdateState, setSilentUpdateState] = useState<SilentUpdateState>({
+    status: 'idle',
+    stagedAppUpdate: null,
+    dataUpdatedVersion: null,
+    dataUpdatedFileCount: 0,
+    latestManualRelease: null,
+    lastCheckedAt: null,
   });
+  const [appUpdate, setAppUpdate] = useState<AppUpdateInfo | null>(null);
+  const [otaInstalling, setOtaInstalling] = useState(false);
+  const [dismissedOtaVersion, setDismissedOtaVersion] = useState<string | null>(null);
   const [updateToast, setUpdateToast] = useState<string | null>(null);
-  const autoCheckAttemptedRef = useRef(false);
+  const updateContextRef = useRef<{
+    settings: AppSettings;
+    currentDataVersion: string;
+    onDataSynced: (newVersion: string, fileCount: number) => Promise<void> | void;
+  } | null>(null);
+  const pendingScrollRestoreRef = useRef<number | null>(null);
 
   // Hydrate persisted source config + user_state + content_cache strictly BEFORE first network fetch
   useEffect(() => {
@@ -329,7 +344,7 @@ function StudyApp() {
 
       if (cachedSnap.surahIndex) {
         setSurahIndex(cachedSnap.surahIndex);
-        setDataVersion(cachedSnap.surahIndex.data_version || STARTER_DATA_VERSION);
+        setDataVersion(normalizeResolvedDataVersion(cachedSnap.surahIndex.data_version, mergedSettings));
       }
       if (cachedSnap.seerahIndex) {
         setSeerahIndex(cachedSnap.seerahIndex);
@@ -389,7 +404,9 @@ function StudyApp() {
       setSurahIndex(idxRes.payload);
       setSeerahIndex(seerahIdxRes.index);
       setRegistry(reg);
-      setDataVersion(explicitVersion || idxRes.payload.data_version || STARTER_DATA_VERSION);
+      setDataVersion(
+        normalizeResolvedDataVersion(explicitVersion || idxRes.payload.data_version, settings)
+      );
 
       // Re-check cached timeline for active namespace without forcing a remote fetch unless already on Seerah tab
       const activeNs = getCacheNamespace(settings);
@@ -432,94 +449,150 @@ function StudyApp() {
     settings.proxy_url,
   ]);
 
-  // Notify Capacitor that current app version is successfully booted on startup
+  // Subscribe to silent background update state
   useEffect(() => {
-    notifyOtaAppReady();
+    return subscribeSilentUpdates((next) => {
+      setSilentUpdateState(next);
+      if (next.latestManualRelease) {
+        setAppUpdate(next.latestManualRelease);
+      }
+    });
   }, []);
 
-  // Launch auto-update engine (throttled once every 6 hours, never touches user_state)
+  // Keep latest context ref for launch & 'online' silent update listeners
+  useEffect(() => {
+    updateContextRef.current = {
+      settings,
+      currentDataVersion: dataVersion,
+      onDataSynced: async (newVersion: string) => {
+        await refreshContent(newVersion);
+      },
+    };
+  }, [settings, dataVersion, refreshContent]);
+
+  // Restore exact reading session after an OTA update restart (one-shot, within 5 minutes)
   useEffect(() => {
     if (!hydrated) return;
-    if (autoCheckAttemptedRef.current) return;
-    if (settings.auto_check_updates === false) return;
-    if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
-    if (!shouldRunAutoUpdateCheck()) {
-      autoCheckAttemptedRef.current = true;
-      return;
-    }
-
-    autoCheckAttemptedRef.current = true;
-    markAutoUpdateChecked();
-
     let cancelled = false;
-    (async () => {
-      try {
-        const [appRes, otaRes, dataRes] = await Promise.allSettled([
-          fetchAppUpdateInfo(),
-          checkForOtaUpdate(CURRENT_APP_VERSION),
-          settings.data_source_mode !== 'starter'
-            ? checkForUpdates(settings, dataVersion, true)
-            : Promise.resolve(null),
-        ]);
+    consumePendingSessionRestore()
+      .then((snap) => {
+        if (cancelled || !snap) return;
 
-        if (cancelled) return;
-
-        if (appRes.status === 'fulfilled' && appRes.value && appRes.value.is_newer !== false) {
-          setAppUpdate(appRes.value);
+        setView(snap.activeTab);
+        if (snap.quranMode) {
+          const mappedReadMode: QuranReadMode = snap.quranMode === 'reading' ? 'flow' : 'card';
+          setSettings((prev) => ({ ...prev, quran_read_mode: mappedReadMode }));
         }
-        if (otaRes.status === 'fulfilled' && otaRes.value && otaRes.value.available) {
-          // If Android bundle, auto-download silently in background ready for instant restart
-          if (otaRes.value.platform === 'android' && otaRes.value.assetType === 'bundle') {
-            downloadAndPrepareOtaUpdate(otaRes.value).then((bundle) => {
-              if (!cancelled && bundle) {
-                setPendingOtaBundle(bundle);
-                setOtaUpdateReady(otaRes.value);
-              }
-            }).catch(() => {});
-          } else {
-            setOtaUpdateReady(otaRes.value);
-          }
+        if (typeof snap.currentSurah === 'number' && snap.currentSurah >= 1) {
+          setSurahNumber(snap.currentSurah);
         }
+        if (typeof snap.currentAyah === 'number' && snap.currentAyah >= 1) {
+          setAyahNumber(snap.currentAyah);
+        }
+        if (snap.hadithCollection) {
+          setHadithTarget({
+            collectionId: snap.hadithCollection,
+            sectionNo: snap.hadithSection,
+          });
+        }
+        if (snap.activeSeerahEventId) {
+          setActiveSeerahEventId(snap.activeSeerahEventId);
+        }
+        setPendingSeerahRestore({
+          seerahView: snap.seerahView,
+          seerahMapCamera: snap.seerahMapCamera,
+          activeSeerahEpisode: snap.activeSeerahEpisode,
+          activeSeerahEventId: snap.activeSeerahEventId,
+        });
 
-        if (
-          settings.auto_apply_delta_updates !== false &&
-          dataRes.status === 'fulfilled' &&
-          dataRes.value &&
-          !dataRes.value.error &&
-          dataRes.value.changed_files.length > 0
-        ) {
-          const outcome = await runDeltaSync(
-            settings,
-            dataRes.value.changed_files,
-            dataRes.value.registry,
-            dataRes.value.checksums
-          );
-          if (cancelled) return;
-          if (outcome.syncedCount > 0) {
-            await refreshContent(dataRes.value.latest_data_version);
-            if (!cancelled) {
-              setUpdateToast(
-                `Updated ${outcome.syncedCount} study file${outcome.syncedCount === 1 ? '' : 's'} to ${dataRes.value.latest_data_version}`
-              );
+        const targetScroll =
+          snap.activeTab === 'hadith'
+            ? snap.hadithScrollTop
+            : snap.activeTab === 'quran'
+            ? snap.readingScrollTop
+            : 0;
+        if (targetScroll > 0) {
+          pendingScrollRestoreRef.current = targetScroll;
+          window.setTimeout(() => {
+            if (pendingScrollRestoreRef.current !== null) {
+              window.scrollTo({ top: pendingScrollRestoreRef.current, behavior: 'auto' });
+              pendingScrollRestoreRef.current = null;
             }
-          }
+          }, 260);
         }
-      } catch {
-        // Silent background check never blocks launch
-      }
-    })();
 
+        setUpdateToast(`Updated to Bayan v${snap.updatedToVersion}`);
+      })
+      .catch(() => {});
     return () => {
       cancelled = true;
     };
+  }, [hydrated]);
+
+  // Boot silent connectivity-aware update manager (launch + window 'online' event + Android notifyAppReady)
+  useEffect(() => {
+    if (!hydrated) return;
+    return startSilentUpdateListeners(() => {
+      return (
+        updateContextRef.current || {
+          settings,
+          currentDataVersion: dataVersion,
+          onDataSynced: async (newVersion: string) => {
+            await refreshContent(newVersion);
+          },
+        }
+      );
+    });
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [hydrated, settings.auto_check_updates]);
+  }, [hydrated]);
 
   useEffect(() => {
     if (!updateToast) return;
-    const timer = window.setTimeout(() => setUpdateToast(null), 5000);
+    const timer = window.setTimeout(() => setUpdateToast(null), 2000);
     return () => window.clearTimeout(timer);
   }, [updateToast]);
+
+  const handleRestartToApplyUpdate = useCallback(async () => {
+    const staged = silentUpdateState.stagedAppUpdate;
+    if (!staged || otaInstalling) return;
+    setOtaInstalling(true);
+    try {
+      const seerahSnap = readLiveSeerahSessionState();
+      const hadithSnap = readLiveHadithSessionState();
+      const scrollY = typeof window !== 'undefined' ? Math.max(0, Math.round(window.scrollY || 0)) : 0;
+
+      await saveSessionBeforeRestart(
+        {
+          activeTab: view,
+          quranMode: mapQuranModeToSession(settings.quran_read_mode),
+          currentSurah: surahNumber,
+          currentAyah: ayahNumber,
+          readingScrollTop: view === 'quran' ? scrollY : 0,
+          seerahView: seerahSnap.seerahView,
+          seerahMapCamera: seerahSnap.seerahMapCamera,
+          activeSeerahEpisode: seerahSnap.activeSeerahEpisode,
+          activeSeerahEventId: seerahSnap.activeSeerahEventId || activeSeerahEventId,
+          hadithCollection: hadithSnap.hadithCollection || hadithTarget?.collectionId || null,
+          hadithSection: hadithSnap.hadithSection || hadithTarget?.sectionNo || null,
+          hadithScrollTop: view === 'hadith' ? scrollY : 0,
+        },
+        staged.version
+      );
+
+      await applyStagedUpdateAndRestart(staged);
+    } catch {
+      setOtaInstalling(false);
+    }
+  }, [
+    activeSeerahEventId,
+    ayahNumber,
+    hadithTarget,
+    otaInstalling,
+    settings.quran_read_mode,
+    silentUpdateState.stagedAppUpdate,
+    surahNumber,
+    view,
+  ]);
 
   // Load selected Surah strictly on demand when viewing Quran or changing Surah
   useEffect(() => {
@@ -1436,138 +1509,7 @@ function StudyApp() {
         </div>
       </header>
 
-      {/* OTA Update Ready · Restart Now Banner */}
-      {otaUpdateReady && (
-        <div
-          className="border-b px-4 sm:px-6 py-2.5 animate-fade-in"
-          style={{
-            backgroundColor: 'var(--accent-soft)',
-            borderColor: 'var(--border-hairline)',
-          }}
-          role="region"
-          aria-label="OTA update ready"
-        >
-          <div className="max-w-6xl mx-auto flex flex-wrap items-center justify-between gap-3">
-            <div className="min-w-0 flex-1">
-              <div className="flex flex-wrap items-center gap-2">
-                <span className="text-xs font-semibold" style={{ color: 'var(--accent)' }}>
-                  Update v{otaUpdateReady.version} Ready · Restart Now
-                </span>
-                {otaUpdateReady.notes && (
-                  <span
-                    className="text-xs truncate max-w-xl"
-                    style={{ color: 'var(--text-secondary)' }}
-                  >
-                    {otaUpdateReady.notes.replace(/\s+/g, ' ').trim()}
-                  </span>
-                )}
-              </div>
-            </div>
-            <div className="flex items-center gap-2 shrink-0">
-              <button
-                type="button"
-                onClick={async () => {
-                  setOtaInstalling(true);
-                  try {
-                    let bundle = pendingOtaBundle;
-                    if (!bundle && otaUpdateReady.platform === 'android' && otaUpdateReady.assetType === 'bundle') {
-                      bundle = await downloadAndPrepareOtaUpdate(otaUpdateReady);
-                    } else if (otaUpdateReady.tauriUpdateHandle) {
-                      await downloadAndPrepareOtaUpdate(otaUpdateReady);
-                    }
-                    await applyAndRestart(bundle);
-                  } catch {
-                    setOtaInstalling(false);
-                  }
-                }}
-                disabled={otaInstalling}
-                className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg text-xs font-medium cursor-pointer hover:opacity-90 disabled:opacity-60"
-                style={{
-                  backgroundColor: 'var(--accent)',
-                  color: 'var(--accent-contrast)',
-                }}
-              >
-                {otaInstalling ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <RefreshCw className="w-3.5 h-3.5" />}
-                <span>{otaInstalling ? 'Installing & Restarting…' : 'Restart Now'}</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => setOtaUpdateReady(null)}
-                className="p-1.5 rounded-lg hover:opacity-80 cursor-pointer"
-                style={{ color: 'var(--text-muted)' }}
-                aria-label="Dismiss OTA banner"
-                title="Dismiss"
-              >
-                <X className="w-4 h-4" />
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
-
-      {/* Sleek App Release Update Banner */}
-      {appUpdate && appUpdate.is_newer !== false && appUpdate.tag_name !== dismissedAppUpdateTag && (
-        <div
-          className="border-b px-4 sm:px-6 py-2.5 animate-fade-in"
-          style={{
-            backgroundColor: 'var(--accent-soft)',
-            borderColor: 'var(--border-hairline)',
-          }}
-          role="region"
-          aria-label="App update available"
-        >
-          <div className="max-w-6xl mx-auto flex flex-wrap items-center justify-between gap-3">
-            <div className="min-w-0 flex-1">
-              <div className="flex flex-wrap items-center gap-2">
-                <span className="text-xs font-semibold" style={{ color: 'var(--accent)' }}>
-                  Bayan v{appUpdate.version} Available
-                </span>
-                {appUpdate.body && (
-                  <span
-                    className="text-xs truncate max-w-xl"
-                    style={{ color: 'var(--text-secondary)' }}
-                  >
-                    {appUpdate.body.replace(/\s+/g, ' ').trim()}
-                  </span>
-                )}
-              </div>
-            </div>
-            <div className="flex items-center gap-2 shrink-0">
-              <a
-                href={appUpdate.download_url}
-                target="_blank"
-                rel="noopener noreferrer"
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium cursor-pointer hover:opacity-90"
-                style={{
-                  backgroundColor: 'var(--accent)',
-                  color: 'var(--accent-contrast)',
-                }}
-              >
-                <Download className="w-3.5 h-3.5" />
-                <span>Download Update</span>
-                <ExternalLink className="w-3 h-3 opacity-80" />
-              </a>
-              <button
-                type="button"
-                onClick={() => {
-                  setDismissedAppUpdateTag(appUpdate.tag_name);
-                  try {
-                    localStorage.setItem('qs_dismissed_app_update_v1', appUpdate.tag_name);
-                  } catch {
-                    // ignore
-                  }
-                }}
-                className="p-1.5 rounded-lg hover:opacity-80 cursor-pointer"
-                style={{ color: 'var(--text-muted)' }}
-                aria-label="Dismiss app update banner"
-                title="Dismiss"
-              >
-                <X className="w-4 h-4" />
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
+      {/* No top external download banners — updates download silently and show gentle pills when ready */}
 
       {/* Main Content Canvas */}
       <main className="flex-1">
@@ -1748,6 +1690,9 @@ function StudyApp() {
             }
             seerahTimeline={seerahTimeline}
             latestAppUpdate={appUpdate}
+            stagedAppUpdate={silentUpdateState.stagedAppUpdate}
+            silentUpdateStatus={silentUpdateState.status}
+            onRestartToApplyUpdate={handleRestartToApplyUpdate}
             onUpdateSettings={handleUpdateSettings}
             onDataRefreshed={refreshContent}
             onImportBackup={handleImportBackup}
@@ -1829,22 +1774,96 @@ function StudyApp() {
         onTogglePinLastRead={handleTogglePinLastRead}
       />
 
-      {/* Subtle Silent Delta Update Toast */}
-      {updateToast && (
-        <div
-          className="fixed right-[calc(env(safe-area-inset-right,0px)+1rem)] bottom-[calc(env(safe-area-inset-bottom,0px)+4.5rem)] md:bottom-[calc(env(safe-area-inset-bottom,0px)+1.25rem)] z-40 inline-flex items-center gap-2 rounded-lg border px-3.5 py-2 text-xs font-medium shadow-md animate-fade-in"
-          style={{
-            backgroundColor: 'var(--bg-elevated)',
-            borderColor: 'var(--accent)',
-            color: 'var(--text-primary)',
-          }}
-          role="status"
-          aria-live="polite"
-        >
-          <Check className="w-3.5 h-3.5 shrink-0" style={{ color: 'var(--accent)' }} />
-          <span>{updateToast}</span>
-        </div>
-      )}
+      {/* Gentle Floating Update Pills (shown ONLY after silent download completes) */}
+      <div className="fixed right-[calc(env(safe-area-inset-right,0px)+1rem)] bottom-[calc(env(safe-area-inset-bottom,0px)+4.5rem)] md:bottom-[calc(env(safe-area-inset-bottom,0px)+1.25rem)] z-40 flex flex-col items-end gap-2 pointer-events-none">
+        {silentUpdateState.stagedAppUpdate &&
+          silentUpdateState.stagedAppUpdate.version !== dismissedOtaVersion && (
+            <div
+              className="pointer-events-auto inline-flex items-center gap-2.5 rounded-full border pl-3.5 pr-2 py-1.5 text-xs font-medium shadow-lg backdrop-blur-md animate-fade-in"
+              style={{
+                backgroundColor: 'color-mix(in srgb, var(--bg-elevated) 95%, transparent)',
+                borderColor: 'var(--accent)',
+                color: 'var(--text-primary)',
+              }}
+              role="status"
+              aria-live="polite"
+            >
+              <span className="whitespace-nowrap">
+                Update v{silentUpdateState.stagedAppUpdate.version} ready
+              </span>
+              <span aria-hidden="true" className="opacity-35">·</span>
+              <button
+                type="button"
+                onClick={handleRestartToApplyUpdate}
+                disabled={otaInstalling}
+                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[11px] font-semibold cursor-pointer hover:opacity-90 disabled:opacity-60 whitespace-nowrap"
+                style={{
+                  backgroundColor: 'var(--accent)',
+                  color: 'var(--accent-contrast)',
+                }}
+              >
+                {otaInstalling ? (
+                  <Loader2 className="w-3 h-3 animate-spin" />
+                ) : (
+                  <RefreshCw className="w-3 h-3" />
+                )}
+                <span>{otaInstalling ? 'Restarting…' : 'Restart Now'}</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setDismissedOtaVersion(silentUpdateState.stagedAppUpdate?.version || null)}
+                className="p-1 rounded-full hover:opacity-75 cursor-pointer"
+                style={{ color: 'var(--text-muted)' }}
+                aria-label="Dismiss update pill"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          )}
+
+        {silentUpdateState.dataUpdatedVersion && (
+          <div
+            className="pointer-events-auto inline-flex items-center gap-2 rounded-full border pl-3.5 pr-2 py-1.5 text-xs font-medium shadow-md backdrop-blur-md animate-fade-in"
+            style={{
+              backgroundColor: 'color-mix(in srgb, var(--bg-elevated) 95%, transparent)',
+              borderColor: 'var(--border-strong)',
+              color: 'var(--text-primary)',
+            }}
+            role="status"
+            aria-live="polite"
+          >
+            <Check className="w-3.5 h-3.5 shrink-0" style={{ color: 'var(--accent)' }} />
+            <span className="whitespace-nowrap">
+              Library updated to {silentUpdateState.dataUpdatedVersion}
+            </span>
+            <button
+              type="button"
+              onClick={dismissDataUpdatePill}
+              className="p-1 rounded-full hover:opacity-75 cursor-pointer"
+              style={{ color: 'var(--text-muted)' }}
+              aria-label="Dismiss library update pill"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+          </div>
+        )}
+
+        {updateToast && (
+          <div
+            className="pointer-events-auto inline-flex items-center gap-2 rounded-full border px-3.5 py-1.5 text-xs font-medium shadow-md backdrop-blur-md animate-fade-in"
+            style={{
+              backgroundColor: 'color-mix(in srgb, var(--bg-elevated) 95%, transparent)',
+              borderColor: 'var(--accent)',
+              color: 'var(--text-primary)',
+            }}
+            role="status"
+            aria-live="polite"
+          >
+            <Check className="w-3.5 h-3.5 shrink-0" style={{ color: 'var(--accent)' }} />
+            <span>{updateToast}</span>
+          </div>
+        )}
+      </div>
     </div>
   );
 }

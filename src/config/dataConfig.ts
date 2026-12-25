@@ -17,7 +17,8 @@ export const PROXY_PASSCODE_HEADER = 'X-App-Passcode';
 /**
  * Current Bayan native/web app version used by the SemVer auto-update checker.
  */
-export const CURRENT_APP_VERSION = '1.0.0';
+export const CURRENT_APP_VERSION =
+  (import.meta.env.VITE_APP_VERSION as string | undefined)?.replace(/^app-v|^v/, '') || '1.0.0';
 
 /**
  * GitHub Releases API endpoint for Bayan app installers (.apk / .exe).

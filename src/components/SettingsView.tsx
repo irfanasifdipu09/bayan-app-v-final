@@ -11,7 +11,6 @@ import {
   Plus,
   RefreshCw,
   ShieldCheck,
-  Sparkles,
   Trash2,
   Upload,
   X,
@@ -33,14 +32,12 @@ import type {
   UpdateCheckResult,
   UserStateSnapshot,
 } from '../types/schema';
-import { APP_VERSION, DEFAULT_GITHUB_OWNER, DEFAULT_GITHUB_REPO } from '../data/starterIndex';
+import { DEFAULT_GITHUB_OWNER, DEFAULT_GITHUB_REPO } from '../data/starterIndex';
 import { RECITERS } from '../data/juzData';
 import { DEFAULT_PRAYER_SETTINGS, PRAYER_METHODS } from '../services/prayerService';
-import { DEFAULT_PROXY_URL, CURRENT_APP_VERSION } from '../config/dataConfig';
+import { CURRENT_APP_VERSION, DEFAULT_PROXY_URL } from '../config/dataConfig';
 import {
   cacheQuickPack,
-  checkForUpdates,
-  fetchAppUpdateInfo,
   getLocalGitHubToken,
   loadRawTafsir,
   purgeStarterCache,
@@ -66,6 +63,11 @@ import {
   type OfflineReadinessStatus,
   type OfflineSyncSnapshot,
 } from '../services/offlineSync';
+import {
+  runSilentUpdateCheck,
+  type SilentUpdateState,
+  type StagedAppUpdate,
+} from '../services/silentUpdateManager';
 import { formatBytes } from '../utils/study';
 import { OrnamentDivider } from './OrnamentDivider';
 import { PWAInstallButton } from './PWAInstallButton';
@@ -81,6 +83,9 @@ interface SettingsViewProps {
   currentSurahIndexEntry?: SurahIndexItem;
   seerahTimeline?: SeerahTimelinePayload | null;
   latestAppUpdate?: AppUpdateInfo | null;
+  stagedAppUpdate?: StagedAppUpdate | null;
+  silentUpdateStatus?: SilentUpdateState['status'];
+  onRestartToApplyUpdate?: () => void;
   onUpdateSettings: (patch: Partial<AppSettings>) => void;
   onDataRefreshed: (newVersion?: string) => Promise<void>;
   onImportBackup: (snapshot: UserStateSnapshot) => Promise<void>;
@@ -99,6 +104,9 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   currentSurahIndexEntry,
   seerahTimeline,
   latestAppUpdate = null,
+  stagedAppUpdate = null,
+  silentUpdateStatus = 'idle',
+  onRestartToApplyUpdate,
   onUpdateSettings,
   onDataRefreshed,
   onImportBackup,
@@ -146,6 +154,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   const [checking, setChecking] = useState(false);
   const [checkResult, setCheckResult] = useState<UpdateCheckResult | null>(null);
   const [manualAppUpdate, setManualAppUpdate] = useState<AppUpdateInfo | null>(null);
+  const [manualRecoveryOpen, setManualRecoveryOpen] = useState(false);
   const [syncing, setSyncing] = useState(false);
   const [syncProgress, setSyncProgress] = useState<{ done: number; total: number; file: string } | null>(null);
   const [syncNotice, setSyncNotice] = useState<string | null>(null);
@@ -247,37 +256,26 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     }
   };
 
-  const [appUpdateError, setAppUpdateError] = useState<string | null>(null);
-
   const handleCheckUpdates = async () => {
     setChecking(true);
-    setSyncNotice(null);
-    setSyncIsError(false);
-    setAppUpdateError(null);
     try {
-      const [dataOutcome, appOutcome] = await Promise.allSettled([
-        checkForUpdates(settings, dataVersion, true),
-        fetchAppUpdateInfo(),
-      ]);
-
-      if (dataOutcome.status === 'fulfilled') {
-        setCheckResult(dataOutcome.value);
-      } else {
-        setSyncIsError(true);
-        setSyncNotice(dataOutcome.reason instanceof Error ? dataOutcome.reason.message : 'Unable to check data updates.');
+      const result = await runSilentUpdateCheck({
+        settings,
+        currentDataVersion: dataVersion,
+        force: true,
+        reason: 'manual',
+        onDataSynced: async (newVersion) => {
+          await refreshStats();
+          await onDataRefreshed(newVersion);
+        },
+      });
+      if (result.latestManualRelease) {
+        setManualAppUpdate(result.latestManualRelease);
+        onAppUpdateFound?.(result.latestManualRelease);
       }
-
-      if (appOutcome.status === 'fulfilled') {
-        setManualAppUpdate(appOutcome.value);
-        if (appOutcome.value) {
-          onAppUpdateFound?.(appOutcome.value);
-        }
-      } else {
-        setAppUpdateError(appOutcome.reason instanceof Error ? appOutcome.reason.message : 'Unable to check GitHub app releases.');
-      }
-    } catch (err) {
-      setSyncIsError(true);
-      setSyncNotice(err instanceof Error ? err.message : 'Unable to check for updates.');
+      await refreshStats();
+    } catch {
+      // Strict quiet-failure rule: never display errors or open external redirects
     } finally {
       setChecking(false);
     }
@@ -529,7 +527,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     <div className="max-w-3xl mx-auto px-4 sm:px-6 pt-6 pb-28 md:pb-20">
       <header className="text-center">
         <p className="text-xs font-medium tracking-wide tabular-nums" style={{ color: 'var(--accent)' }}>
-          App v{APP_VERSION} · Data {dataVersion}
+          App v{CURRENT_APP_VERSION} · Data {dataVersion}
         </p>
         <h1 className="font-editorial text-3xl sm:text-4xl mt-2 font-medium" style={{ color: 'var(--text-primary)' }}>
           Settings &amp; Library
@@ -1361,42 +1359,67 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
       {/* TAB 3: Updates & Releases */}
       {tab === 'updates' && (
         <div className="space-y-6 animate-fade-in">
+          {/* Clean Live Status Summary Card */}
           <div
             className="rounded-xl border p-5 flex flex-wrap items-center justify-between gap-4"
             style={{ backgroundColor: 'var(--bg-elevated)', borderColor: 'var(--border-hairline)' }}
           >
             <div>
-              <p className="text-xs" style={{ color: 'var(--text-muted)' }}>Installed Versions</p>
+              <p className="text-xs" style={{ color: 'var(--text-muted)' }}>Update Status</p>
               <p className="font-editorial text-lg mt-0.5 tabular-nums" style={{ color: 'var(--text-primary)' }}>
-                App v{APP_VERSION} · Data {dataVersion}
+                App v{CURRENT_APP_VERSION} · Data {dataVersion} ·{' '}
+                <span style={{ color: stagedAppUpdate ? 'var(--accent)' : 'var(--text-secondary)' }}>
+                  {stagedAppUpdate
+                    ? 'Ready to restart'
+                    : silentUpdateStatus === 'downloading'
+                    ? 'Downloading…'
+                    : 'Up to date'}
+                </span>
               </p>
               <p className="text-[11px] mt-1 tabular-nums" style={{ color: 'var(--text-muted)' }}>
                 Pinned tag: <strong>{settings.pinned_release_tag}</strong> · Cached: {cacheStats.item_count} entries ({formatBytes(cacheStats.total_bytes)})
               </p>
             </div>
-            <button
-              type="button"
-              onClick={handleCheckUpdates}
-              disabled={checking || syncing}
-              className="inline-flex items-center gap-2 px-4 py-2.5 rounded-lg text-xs font-medium cursor-pointer disabled:opacity-50"
-              style={{ backgroundColor: 'var(--accent)', color: 'var(--accent-contrast)' }}
-            >
-              <RefreshCw className={`w-3.5 h-3.5 ${checking ? 'animate-spin' : ''}`} />
-              {checking ? 'Checking for app and data updates...' : 'Check for Updates'}
-            </button>
+            <div className="flex items-center gap-2 shrink-0">
+              {stagedAppUpdate && onRestartToApplyUpdate && (
+                <button
+                  type="button"
+                  onClick={onRestartToApplyUpdate}
+                  className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg text-xs font-medium cursor-pointer hover:opacity-90"
+                  style={{ backgroundColor: 'var(--accent)', color: 'var(--accent-contrast)' }}
+                >
+                  <RefreshCw className="w-3.5 h-3.5" />
+                  <span>Restart Now</span>
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={handleCheckUpdates}
+                disabled={checking || syncing}
+                className="inline-flex items-center gap-2 px-4 py-2 rounded-lg border text-xs font-medium cursor-pointer disabled:opacity-50"
+                style={{
+                  backgroundColor: stagedAppUpdate ? 'var(--bg-canvas)' : 'var(--accent)',
+                  borderColor: stagedAppUpdate ? 'var(--border-strong)' : 'var(--accent)',
+                  color: stagedAppUpdate ? 'var(--text-primary)' : 'var(--accent-contrast)',
+                }}
+              >
+                <RefreshCw className={`w-3.5 h-3.5 ${checking || silentUpdateStatus === 'checking' ? 'animate-spin' : ''}`} />
+                <span>{checking ? 'Checking…' : 'Check Now'}</span>
+              </button>
+            </div>
           </div>
 
-          {/* Automatic Update Preferences */}
+          {/* Automatic Silent Update Preferences */}
           <div
             className="rounded-xl border p-5 space-y-3.5"
             style={{ backgroundColor: 'var(--bg-elevated)', borderColor: 'var(--border-hairline)' }}
           >
             <div>
               <h3 className="text-sm font-semibold" style={{ color: 'var(--text-primary)' }}>
-                Automatic Updates
+                Silent Background Updates
               </h3>
               <p className="text-xs mt-0.5" style={{ color: 'var(--text-muted)' }}>
-                Keep your study library fresh without touching your bookmarks, notes, or reading streak.
+                Updates download quietly in the background and only notify once ready — preserving your bookmarks, notes, and reading spot.
               </p>
             </div>
 
@@ -1404,10 +1427,10 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               <label className="flex items-start justify-between gap-4 cursor-pointer select-none">
                 <div>
                   <span className="text-xs font-medium block" style={{ color: 'var(--text-primary)' }}>
-                    Auto-check for updates on launch
+                    Auto-check on launch &amp; reconnect
                   </span>
                   <span className="text-[11px] block mt-0.5" style={{ color: 'var(--text-muted)' }}>
-                    Quietly checks for newer <code className="text-[10px]">data-v*</code> content and <code className="text-[10px]">app-v*</code> releases at most once every 6 hours.
+                    Quietly checks for newer <code className="text-[10px]">data-v*</code> content and <code className="text-[10px]">app-v*</code> releases in the background.
                   </span>
                 </div>
                 <input
@@ -1424,7 +1447,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                     Auto-apply delta data updates silently
                   </span>
                   <span className="text-[11px] block mt-0.5" style={{ color: 'var(--text-muted)' }}>
-                    Automatically downloads only changed SHA-256 study files from <code className="text-[10px]">checksums.json</code> and keeps your personal data untouched.
+                    Downloads only changed SHA-256 study files directly into offline storage without disturbing your reading.
                   </span>
                 </div>
                 <input
@@ -1437,215 +1460,27 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             </div>
           </div>
 
-          {/* Card 1: App Binary Status (bayan-app-v-final) */}
-          <div
-            className="rounded-xl border p-5 space-y-3.5 animate-fade-in"
-            style={{
-              backgroundColor: 'var(--bg-surface)',
-              borderColor: 'var(--border-hairline)',
-            }}
-          >
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <div className="flex items-center gap-2">
-                <Sparkles className="w-4 h-4 shrink-0" style={{ color: 'var(--accent)' }} />
-                <h3 className="text-sm font-semibold" style={{ color: 'var(--text-primary)' }}>
-                  App Binary Status
-                </h3>
-              </div>
-              <span className="text-[11px] font-medium tabular-nums" style={{ color: 'var(--text-muted)' }}>
-                Current v{CURRENT_APP_VERSION}
+          {/* Pending Delta Notice (only shown if user triggered a manual sync inside cache tools) */}
+          {checkResult && ((checkResult.new_files ?? []).length > 0 || (checkResult.changed_files ?? []).length > 0) && (
+            <div
+              className="rounded-xl border p-4 flex flex-wrap items-center justify-between gap-3"
+              style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--border-hairline)' }}
+            >
+              <span className="text-xs font-medium" style={{ color: 'var(--text-primary)' }}>
+                {(checkResult.new_files ?? []).length + (checkResult.changed_files ?? []).length} library files ready to sync
               </span>
+              <button
+                type="button"
+                onClick={handleRunDeltaSync}
+                disabled={syncing}
+                className="inline-flex items-center gap-2 px-3.5 py-1.5 rounded-lg text-xs font-medium cursor-pointer"
+                style={{ backgroundColor: 'var(--accent)', color: 'var(--accent-contrast)' }}
+              >
+                <Download className="w-3.5 h-3.5" />
+                <span>Sync Files</span>
+              </button>
             </div>
-
-            {appUpdateError ? (
-              <div className="space-y-1.5">
-                <p className="text-xs font-medium" style={{ color: 'var(--danger)' }}>
-                  Could not check GitHub releases repository (bayan-app-v-final)
-                </p>
-                <p className="text-xs leading-relaxed" style={{ color: 'var(--text-secondary)' }}>
-                  {appUpdateError}
-                </p>
-              </div>
-            ) : manualAppUpdate || latestAppUpdate ? (() => {
-              const upd = manualAppUpdate || latestAppUpdate!;
-              const hasNewer = upd.is_newer !== false;
-              return (
-                <div
-                  className="rounded-lg border p-4 space-y-3"
-                  style={{
-                    backgroundColor: hasNewer ? 'var(--accent-soft)' : 'var(--bg-canvas)',
-                    borderColor: hasNewer ? 'var(--accent)' : 'var(--border-hairline)',
-                  }}
-                >
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <span className="text-xs font-semibold" style={{ color: 'var(--text-primary)' }}>
-                      {hasNewer ? `App Update Available (${upd.tag_name})` : `App is Up to Date (v${CURRENT_APP_VERSION})`}
-                    </span>
-                    {upd.published_at && (
-                      <span className="text-[10.5px] tabular-nums" style={{ color: 'var(--text-muted)' }}>
-                        {new Date(upd.published_at).toLocaleDateString()}
-                      </span>
-                    )}
-                  </div>
-                  {upd.body && (
-                    <p
-                      className="font-editorial text-xs sm:text-sm leading-relaxed whitespace-pre-line line-clamp-4"
-                      style={{ color: 'var(--text-secondary)' }}
-                    >
-                      {upd.body}
-                    </p>
-                  )}
-                  <div className="flex flex-wrap items-center gap-2.5 pt-1">
-                    {upd.android_download_url || (upd.platform === 'android' && upd.download_url) ? (
-                      <a
-                        href={upd.android_download_url || upd.download_url}
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg text-xs font-medium cursor-pointer hover:opacity-95"
-                        style={{ backgroundColor: 'var(--accent)', color: 'var(--accent-contrast)' }}
-                      >
-                        <Download className="w-3.5 h-3.5" />
-                        <span>
-                          Download Android APK
-                          {upd.android_asset_size ? ` (${formatBytes(upd.android_asset_size)})` : ''}
-                        </span>
-                        <ExternalLink className="w-3 h-3 opacity-80" />
-                      </a>
-                    ) : null}
-
-                    {upd.windows_download_url || (upd.platform === 'windows' && upd.download_url) ? (
-                      <a
-                        href={upd.windows_download_url || upd.download_url}
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg text-xs font-medium cursor-pointer hover:opacity-95"
-                        style={{ backgroundColor: 'var(--accent)', color: 'var(--accent-contrast)' }}
-                      >
-                        <Download className="w-3.5 h-3.5" />
-                        <span>
-                          Download Windows Installer (.exe)
-                          {upd.windows_asset_size ? ` (${formatBytes(upd.windows_asset_size)})` : ''}
-                        </span>
-                        <ExternalLink className="w-3 h-3 opacity-80" />
-                      </a>
-                    ) : null}
-
-                    {!upd.android_download_url && !upd.windows_download_url && (
-                      <a
-                        href={upd.download_url}
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg text-xs font-medium cursor-pointer hover:opacity-95"
-                        style={{ backgroundColor: 'var(--accent)', color: 'var(--accent-contrast)' }}
-                      >
-                        <Download className="w-3.5 h-3.5" />
-                        <span>Download {upd.tag_name} Asset</span>
-                        <ExternalLink className="w-3 h-3 opacity-80" />
-                      </a>
-                    )}
-                  </div>
-                  {!hasNewer && (
-                    <a
-                      href={upd.html_url || 'https://github.com/irfanasifdipu09/bayan-app-v-final/releases'}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className="inline-flex items-center gap-1 text-[11px] font-medium hover:underline"
-                      style={{ color: 'var(--accent)' }}
-                    >
-                      <span>Re-download current build (.apk / .exe)</span>
-                      <ExternalLink className="w-3 h-3" />
-                    </a>
-                  )}
-                </div>
-              );
-            })() : (
-              <div className="flex flex-wrap items-center justify-between gap-3 text-xs py-1">
-                <span style={{ color: 'var(--text-secondary)' }}>
-                  App is Up to Date (v{CURRENT_APP_VERSION})
-                </span>
-                <a
-                  href="https://github.com/irfanasifdipu09/bayan-app-v-final/releases"
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="inline-flex items-center gap-1 font-medium hover:underline"
-                  style={{ color: 'var(--accent)' }}
-                >
-                  <span>Re-download current build (.apk / .exe)</span>
-                  <ExternalLink className="w-3 h-3" />
-                </a>
-              </div>
-            )}
-          </div>
-
-          {/* Card 2: Data & Content Status (Quran-Data) */}
-          <div
-            className="rounded-xl border p-5 space-y-3.5 animate-fade-in"
-            style={{
-              backgroundColor: 'var(--bg-surface)',
-              borderColor: 'var(--border-hairline)',
-            }}
-          >
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <div className="flex items-center gap-2">
-                <HardDrive className="w-4 h-4 shrink-0" style={{ color: 'var(--accent)' }} />
-                <h3 className="text-sm font-semibold" style={{ color: 'var(--text-primary)' }}>
-                  Data &amp; Content Status (Quran-Data)
-                </h3>
-              </div>
-              <span className="text-[11px] tabular-nums" style={{ color: 'var(--text-muted)' }}>
-                {checkResult ? `Latest tag: ${checkResult.resolved_data_tag || checkResult.latest_data_version}` : `Active: ${dataVersion}`}
-              </span>
-            </div>
-
-            {checkResult ? (
-              checkResult.error ? (
-                <p className="text-xs leading-relaxed" style={{ color: 'var(--danger)' }}>
-                  {checkResult.error}
-                </p>
-              ) : (
-                <div className="space-y-3">
-                  <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
-                    <span className="font-medium" style={{ color: checkResult.up_to_date ? 'var(--text-primary)' : 'var(--accent)' }}>
-                      {checkResult.up_to_date
-                        ? `Data is Up to Date (${checkResult.latest_data_version})`
-                        : `${(checkResult.new_files ?? []).length + (checkResult.changed_files ?? []).length} files updated via delta sync`}
-                    </span>
-                    <span className="tabular-nums" style={{ color: 'var(--text-muted)' }}>
-                      {checkResult.source_label}
-                    </span>
-                  </div>
-
-                  {checkResult.changelog && (
-                    <p className="font-editorial text-xs leading-relaxed" style={{ color: 'var(--text-secondary)' }}>
-                      {checkResult.changelog}
-                    </p>
-                  )}
-
-                  {((checkResult.new_files ?? []).length > 0 || (checkResult.changed_files ?? []).length > 0) && (
-                    <button
-                      type="button"
-                      onClick={handleRunDeltaSync}
-                      disabled={syncing}
-                      className="inline-flex items-center gap-2 px-4 py-2 rounded-lg text-xs font-medium cursor-pointer"
-                      style={{ backgroundColor: 'var(--accent)', color: 'var(--accent-contrast)' }}
-                    >
-                      <Download className="w-3.5 h-3.5" />
-                      <span>Apply Delta Sync ({(checkResult.new_files ?? []).length + (checkResult.changed_files ?? []).length} files)</span>
-                    </button>
-                  )}
-                </div>
-              )
-            ) : (
-              <div className="flex flex-wrap items-center justify-between gap-3 text-xs py-1">
-                <span style={{ color: 'var(--text-secondary)' }}>
-                  Data Version: <strong style={{ color: 'var(--text-primary)' }}>{dataVersion}</strong>
-                </span>
-                <span style={{ color: 'var(--text-muted)' }}>
-                  Click &ldquo;Check for Updates&rdquo; above to scan for changes.
-                </span>
-              </div>
-            )}
-          </div>
+          )}
 
           {/* Complete 1-Click Offline Library Sync & Release Rollback */}
           <div
@@ -1937,6 +1772,89 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 Clear Content Cache Only
               </button>
             </div>
+          </div>
+
+          {/* Collapsed Advanced / Manual Recovery Row (ONLY location for external installer links) */}
+          <div
+            className="rounded-xl border overflow-hidden"
+            style={{ backgroundColor: 'var(--bg-elevated)', borderColor: 'var(--border-hairline)' }}
+          >
+            <button
+              type="button"
+              onClick={() => setManualRecoveryOpen((v) => !v)}
+              className="w-full px-5 py-3.5 flex items-center justify-between gap-3 text-left cursor-pointer hover:opacity-85"
+              aria-expanded={manualRecoveryOpen}
+            >
+              <div>
+                <p className="text-xs font-semibold" style={{ color: 'var(--text-primary)' }}>
+                  Advanced / Manual Install
+                </p>
+                <p className="text-[11px] mt-0.5" style={{ color: 'var(--text-muted)' }}>
+                  Optional manual installer links for recovery only.
+                </p>
+              </div>
+              <ChevronDown
+                className={`w-4 h-4 shrink-0 transition-transform ${manualRecoveryOpen ? 'rotate-180' : ''}`}
+                style={{ color: 'var(--text-muted)' }}
+              />
+            </button>
+
+            {manualRecoveryOpen && (() => {
+              const upd = manualAppUpdate || latestAppUpdate;
+              const releasePageUrl = upd?.html_url || 'https://github.com/irfanasifdipu09/bayan-app-v-final/releases';
+              return (
+                <div
+                  className="px-5 py-4 border-t space-y-3 animate-fade-in text-xs"
+                  style={{ borderColor: 'var(--border-hairline)', backgroundColor: 'var(--bg-surface)' }}
+                >
+                  <p className="leading-relaxed" style={{ color: 'var(--text-secondary)' }}>
+                    Normally Bayan updates itself silently in the background. Use these links only if you need to reinstall a native binary manually.
+                  </p>
+                  <div className="flex flex-wrap items-center gap-3">
+                    {upd?.android_download_url && (
+                      <a
+                        href={upd.android_download_url}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="inline-flex items-center gap-1.5 font-medium hover:underline"
+                        style={{ color: 'var(--accent)' }}
+                      >
+                        <Download className="w-3.5 h-3.5" />
+                        <span>
+                          Android (.apk){upd.android_asset_size ? ` · ${formatBytes(upd.android_asset_size)}` : ''}
+                        </span>
+                        <ExternalLink className="w-3 h-3" />
+                      </a>
+                    )}
+                    {upd?.windows_download_url && (
+                      <a
+                        href={upd.windows_download_url}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="inline-flex items-center gap-1.5 font-medium hover:underline"
+                        style={{ color: 'var(--accent)' }}
+                      >
+                        <Download className="w-3.5 h-3.5" />
+                        <span>
+                          Windows (.exe){upd.windows_asset_size ? ` · ${formatBytes(upd.windows_asset_size)}` : ''}
+                        </span>
+                        <ExternalLink className="w-3 h-3" />
+                      </a>
+                    )}
+                    <a
+                      href={releasePageUrl}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="inline-flex items-center gap-1.5 font-medium hover:underline"
+                      style={{ color: 'var(--text-secondary)' }}
+                    >
+                      <span>View GitHub Releases</span>
+                      <ExternalLink className="w-3 h-3" />
+                    </a>
+                  </div>
+                </div>
+              );
+            })()}
           </div>
         </div>
       )}

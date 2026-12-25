@@ -2,6 +2,7 @@ import type { AppSettings } from '../types/schema';
 import {
   fetchJsonFromRemote,
   getCacheNamespace,
+  getResolvedDataVersionFallback,
   isRemoteConfigured,
   normalizeChecksums,
   normalizeRawTafsirStore,
@@ -11,6 +12,7 @@ import {
   normalizeSurahIndex,
   nsCacheKey,
   padSurah,
+  resolveEffectiveDataTag,
 } from './dataSource';
 import {
   getAllContentCacheKeys,
@@ -259,7 +261,7 @@ export function createInitialSyncSnapshot(includeRawTafsirs: boolean): OfflineSy
     totalExpected,
     totalBytes: 0,
     currentLabel: '',
-    dataVersion: 'remote',
+    dataVersion: getResolvedDataVersionFallback(),
     categories,
     failedFiles: [],
   };
@@ -277,7 +279,7 @@ export async function runCompleteOfflineSync(
 
   const categories = makeInitialCategories(includeRawTafsirs);
   const failedFiles: string[] = [];
-  let dataVersion = 'remote';
+  let dataVersion = await resolveEffectiveDataTag(settings);
   let persistentStorageGranted: boolean | null = null;
   let currentLabel = 'Requesting durable browser storage…';
 

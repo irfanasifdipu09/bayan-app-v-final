@@ -30,7 +30,7 @@ export function isTauriDesktop(): boolean {
  * Loads an optional native Capacitor/Tauri plugin module at runtime without forcing
  * Vite/Rolldown to resolve or bundle it in standard web builds.
  */
-async function loadOptionalNativeModule(specifier: string): Promise<Record<string, unknown> | null> {
+export async function loadOptionalNativeModule(specifier: string): Promise<Record<string, unknown> | null> {
   try {
     return (await import(/* @vite-ignore */ specifier)) as Record<string, unknown>;
   } catch {

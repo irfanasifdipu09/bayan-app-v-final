@@ -36,6 +36,12 @@ import { buildFlagIssueUrl } from '../services/dataSource';
 import { OrnamentDivider } from './OrnamentDivider';
 import { SeerahJourneyMap } from './SeerahJourneyMap';
 import type { SeerahMapSnapshot } from '../utils/seerahGeo';
+import {
+  consumePendingSeerahRestore,
+  mapInternalSeerahViewToSession,
+  mapSessionSeerahViewToInternal,
+  recordLiveSeerahSessionState,
+} from '../services/sessionRestore';
 
 interface ReturnToAyahContext {
   surahNumber: number;
@@ -703,10 +709,14 @@ export const SeerahTimeline: React.FC<SeerahTimelineProps> = ({
   onToggleEventComplete,
   onJumpToVerse,
 }) => {
-  const [seerahView, setSeerahView] = useState<'map' | 'reader' | 'index'>(() =>
-    focusedEventId ? 'reader' : 'map'
+  const [pendingRestore] = useState(() => consumePendingSeerahRestore());
+  const [seerahView, setSeerahView] = useState<'map' | 'reader' | 'index'>(() => {
+    if (pendingRestore) return mapSessionSeerahViewToInternal(pendingRestore.seerahView);
+    return focusedEventId ? 'reader' : 'map';
+  });
+  const [savedMapSnapshot, setSavedMapSnapshot] = useState<SeerahMapSnapshot | null>(
+    () => pendingRestore?.seerahMapCamera ?? null
   );
-  const [savedMapSnapshot, setSavedMapSnapshot] = useState<SeerahMapSnapshot | null>(null);
   const [returnToMapSnapshot, setReturnToMapSnapshot] = useState<SeerahMapSnapshot | null>(null);
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [drawerView, setDrawerView] = useState<'episodes' | 'eras'>('episodes');
@@ -830,6 +840,17 @@ export const SeerahTimeline: React.FC<SeerahTimelineProps> = ({
   }, [episodes.length]);
 
   const currentEpisode = episodes[activeEpisodeIdx] || null;
+
+  // Keep live Seerah session state updated for silent update restart snapshot
+  useEffect(() => {
+    const activeEvent = currentEpisode?.events[activeSegmentIdx] || currentEpisode?.events[0] || null;
+    recordLiveSeerahSessionState({
+      seerahView: mapInternalSeerahViewToSession(seerahView),
+      seerahMapCamera: savedMapSnapshot,
+      activeSeerahEpisode: currentEpisode?.episodeNumber ?? null,
+      activeSeerahEventId: activeEvent?.event_id ?? activeEventId ?? null,
+    });
+  }, [seerahView, savedMapSnapshot, currentEpisode, activeSegmentIdx, activeEventId]);
 
   // Reveal first segment immediately on episode switch so there's zero invisible flash
   useEffect(() => {

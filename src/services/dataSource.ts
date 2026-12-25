@@ -129,6 +129,42 @@ function persistLatestDataTag(tag: string): void {
   }
 }
 
+export function getResolvedDataVersionFallback(settings?: AppSettings): string {
+  if (settings) {
+    if (settings.data_source_mode === 'starter') {
+      return STARTER_DATA_VERSION;
+    }
+    const pinned = (settings.pinned_release_tag || '').trim();
+    if (pinned && pinned !== 'latest' && pinned.toLowerCase() !== 'remote') {
+      return pinned;
+    }
+  }
+  return readPersistedLatestDataTag();
+}
+
+export function normalizeResolvedDataVersion(
+  raw: string | undefined | null,
+  settings?: AppSettings
+): string {
+  const trimmed = (raw || '').trim();
+  if (trimmed && trimmed.toLowerCase() !== 'remote') {
+    return trimmed;
+  }
+  return getResolvedDataVersionFallback(settings);
+}
+
+function pickDataVersion(raw: unknown, fallbackVersion?: string): string {
+  if (typeof raw === 'string') {
+    const trimmed = raw.trim();
+    if (trimmed && trimmed.toLowerCase() !== 'remote') return trimmed;
+  }
+  if (typeof fallbackVersion === 'string') {
+    const trimmedFallback = fallbackVersion.trim();
+    if (trimmedFallback && trimmedFallback.toLowerCase() !== 'remote') return trimmedFallback;
+  }
+  return readPersistedLatestDataTag();
+}
+
 /**
  * Dynamically resolves the newest non-draft `data-v*` release tag from `/releases`
  * when `pinned_release_tag === 'latest'`, falling back to `DEFAULT_DATA_RELEASE_TAG`.
@@ -649,7 +685,7 @@ export function normalizeSurahIndex(raw: unknown, fallbackVersion = ''): SurahIn
 
   return {
     schema_version: typeof obj.schema_version === 'string' ? obj.schema_version : '1.0',
-    data_version: typeof obj.data_version === 'string' ? obj.data_version : fallbackVersion || 'remote',
+    data_version: pickDataVersion(obj.data_version, fallbackVersion),
     generated_at: typeof obj.generated_at === 'string' ? obj.generated_at : new Date().toISOString(),
     total_surahs: typeof obj.total_surahs === 'number' ? obj.total_surahs : surahs.length,
     surahs,
@@ -751,7 +787,7 @@ export function normalizeSeerahIndex(raw: unknown, fallbackVersion = ''): Seerah
 
   return {
     schema_version: typeof obj.schema_version === 'string' ? obj.schema_version : '1.0',
-    data_version: typeof obj.data_version === 'string' ? obj.data_version : fallbackVersion || 'remote',
+    data_version: pickDataVersion(obj.data_version, fallbackVersion),
     series_title:
       typeof obj.series_title === 'string' ? obj.series_title : STARTER_SEERAH_INDEX.series_title,
     episode_range:
@@ -877,7 +913,7 @@ export function normalizeSeerahTimeline(raw: unknown, fallbackVersion = ''): See
     });
 
   return {
-    data_version: typeof obj.data_version === 'string' ? obj.data_version : fallbackVersion || 'remote',
+    data_version: pickDataVersion(obj.data_version, fallbackVersion),
     is_starter_preview: false,
     events,
   };
@@ -892,8 +928,7 @@ export function normalizeRegistry(raw: unknown): RegistryPayload {
   return {
     app_min_version:
       typeof obj.app_min_version === 'string' ? obj.app_min_version : STARTER_REGISTRY.app_min_version,
-    data_version:
-      typeof obj.data_version === 'string' ? obj.data_version : 'remote',
+    data_version: pickDataVersion(obj.data_version),
     released_at:
       typeof obj.released_at === 'string' ? obj.released_at : new Date().toISOString(),
     changelog: typeof obj.changelog === 'string' ? obj.changelog : '',
@@ -1920,7 +1955,7 @@ export async function fetchAppUpdateInfo(): Promise<AppUpdateInfo | null> {
 
     return {
       tag_name: tagName,
-      version: extractSemVerString(tagName) || '1.0.0',
+      version: extractSemVerString(tagName) || CURRENT_APP_VERSION,
       name: typeof newest.name === 'string' && newest.name ? newest.name : tagName,
       body: typeof newest.body === 'string' ? newest.body.trim() : '',
       published_at: typeof newest.published_at === 'string' ? newest.published_at : '',
@@ -2138,7 +2173,7 @@ export async function downloadAllForOffline(
 
   const failed: string[] = [];
   let syncedCount = 0;
-  let dataVersion = 'remote';
+  let dataVersion = await resolveEffectiveDataTag(settings);
 
   // Step 1: Fetch prerequisite indexes & manifests cleanly
   onProgress?.(0, 5, 'Fetching registry & index manifests…');
@@ -2307,7 +2342,7 @@ export async function cacheQuickPack(
 
   const failed: string[] = [];
   let syncedCount = 0;
-  let dataVersion = 'remote';
+  let dataVersion = await resolveEffectiveDataTag(settings);
 
   for (let i = 0; i < tasks.length; i++) {
     const task = tasks[i];

@@ -30,6 +30,7 @@ import {
   resolveCollectionSections,
 } from '../services/hadithService';
 import { OrnamentDivider } from './OrnamentDivider';
+import { recordLiveHadithSessionState } from '../services/sessionRestore';
 
 interface HadithViewProps {
   settings: AppSettings;
@@ -78,6 +79,13 @@ export const HadithView: React.FC<HadithViewProps> = ({
   const [openNoteRefId, setOpenNoteRefId] = useState<string | null>(null);
   const [draftNote, setDraftNote] = useState('');
   const [savedToastRefId, setSavedToastRefId] = useState<string | null>(null);
+
+  useEffect(() => {
+    recordLiveHadithSessionState({
+      hadithCollection: activeCollection?.id ?? null,
+      hadithSection: activeSection?.number ?? null,
+    });
+  }, [activeCollection, activeSection]);
 
   const arabicFontClass =
     settings.arabic_font === 'scheherazade' ? 'font-arabic-scheherazade' : 'font-arabic-amiri';
